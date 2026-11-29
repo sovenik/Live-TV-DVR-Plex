@@ -1,10 +1,7 @@
-ARG BUILD_FROM=ghcr.io/home-assistant/amd64-base:latest
-FROM ${BUILD_FROM}
+FROM python:3.11-alpine
 
 ENV LANG C.UTF-8
-
-# Install Python3 and HTTP dependencies
-RUN apk add --no-cache python3 py3-pip py3-requests py3-urllib3
+ENV PYTHONUNBUFFERED 1
 
 WORKDIR /app
 COPY run.py /app/run.py
