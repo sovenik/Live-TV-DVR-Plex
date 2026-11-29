@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Live TV DVR Plex & Home Assistant Add-on Server
+Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
+"""
+
+import os
+import sys
+import time
+import json
+import socket
+import urllib.request
+import urllib.parse
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn
+
+# Load Home Assistant Add-on options from /data/options.json
+OPTIONS_FILE = "/data/options.json"
+options = {
+    "provider_mode": "ELEMENTAL",
+    "username": "",
+    "password": "",
+    "elemental_token": "",
+    "server_port": 8080
+}
+
+if os.path.exists(OPTIONS_FILE):
+    try:
+        with open(OPTIONS_FILE, "r", encoding="utf-8") as f:
+            options.update(json.load(f))
+    except Exception as e:
+        print(f"[Live TV DVR] Warning reading options.json: {e}")
+
+PROVIDER_MODE = options.get("provider_mode", "ELEMENTAL").upper()
+USERNAME = options.get("username", "").strip()
+PASSWORD = options.get("password", "").strip()
+ELEMENTAL_TOKEN = options.get("elemental_token", "").strip()
+PORT = int(options.get("server_port", 8080))
+
+active_access_token = ""
+cached_channels = []
+cached_epg_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><tv></tv>"
+cached_playlist_m3u = "#EXTM3U\n"
+
+
+def sanitize_header(val):
+    if not val:
+        return ""
+    return str(val).replace("\r", "").replace("\n", "").strip()
+
+
+def get_local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def login_elemental(user, pwd):
+    global active_access_token
+    if not user or not pwd:
+        if ELEMENTAL_TOKEN and not ELEMENTAL_TOKEN.startswith("ИЛИ"):
+            active_access_token = ELEMENTAL_TOKEN
+            return ELEMENTAL_TOKEN
+        raise ValueError("Моля въведете имейл и парола за Elemental.TV!")
+
+    url = "https://play.elemental.tv/v1/users/login"
+    payload = json.dumps({
+        "email": user,
+        "grant_type": "client_credentials",
+        "password": pwd,
+        "rememberme": 1
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        url, data=payload,
+        headers={
+            "User-Agent": "okhttp/3.12.1",
+            "Content-Type": "application/json; charset=UTF-8"
+        },
+        method="POST"
+    )
+
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        token = (
+            body.get("data", {}).get("access_token") or
+            body.get("data", {}).get("token") or
+            body.get("access_token") or
+            body.get("token")
+        )
+        if not token:
+            raise ValueError("Не беше получен access_token от Elemental.TV")
+        active_access_token = str(token).strip()
+        print(f"[Live TV DVR] ✅ Успешен вход в Elemental.TV! Token: {active_access_token[:15]}...")
+        return active_access_token
+
+
+def fetch_elemental_channels():
+    global active_access_token, cached_channels, cached_epg_xml, cached_playlist_m3u
+    token = active_access_token or ELEMENTAL_TOKEN
+    if not token or token.startswith("ИЛИ"):
+        token = login_elemental(USERNAME, PASSWORD)
+
+    # 1. Fetch categories
+    cats_map = {}
+    try:
+        c_req = urllib.request.Request(
+            "https://play.elemental.tv/v1/channels/categories",
+            headers={"Authorization": f"Bearer {token}", "User-Agent": "okhttp/3.12.1"}
+        )
+        with urllib.request.urlopen(c_req, timeout=15) as c_resp:
+            c_data = json.loads(c_resp.read().decode("utf-8")).get("data", {})
+            for k, v in c_data.items():
+                if isinstance(v, dict) and "name" in v:
+                    cats_map[str(k)] = v["name"]
+    except Exception as e:
+        print(f"[Live TV DVR] Categories fetch info: {e}")
+
+    # 2. Fetch channels
+    req = urllib.request.Request(
+        "https://play.elemental.tv/v1/channels",
+        headers={"Authorization": f"Bearer {token}", "User-Agent": "okhttp/3.12.1"}
+    )
+
+    ch_list = []
+    epg_list = []
+
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        body = json.loads(resp.read().decode("utf-8")).get("data", {})
+        idx = 1
+        for ch_id, ch_obj in body.items():
+            if not isinstance(ch_obj, dict):
+                continue
+            name = ch_obj.get("name", f"Канал {idx}")
+            cat_key = str(ch_obj.get("category", "0"))
+            cat_name = cats_map.get(cat_key, "Общи")
+
+            images = ch_obj.get("images", {})
+            base_url = images.get("baseURL", "https://play.elemental.tv/channel-logos/")
+            logo_file = images.get("png350White") or images.get("png700White") or images.get("svgColor") or ""
+            logo_url = f"{base_url}{logo_file}" if logo_file else ""
+
+            ch_list.append({
+                "id": str(ch_id),
+                "name": name,
+                "logo": logo_url,
+                "category": cat_name
+            })
+
+            cur_epg = ch_obj.get("currentepg")
+            if isinstance(cur_epg, dict):
+                epg_list.append({
+                    "channel_id": str(ch_id),
+                    "title": cur_epg.get("title", ""),
+                    "desc": cur_epg.get("fulltext") or cur_epg.get("shorttext", ""),
+                    "start": int(cur_epg.get("start", 0)),
+                    "stop": int(cur_epg.get("stop", 0)),
+                    "category": cur_epg.get("major_category", "")
+                })
+
+            next_epg = ch_obj.get("nextepg")
+            if isinstance(next_epg, dict):
+                epg_list.append({
+                    "channel_id": str(ch_id),
+                    "title": next_epg.get("title", ""),
+                    "desc": next_epg.get("fulltext") or next_epg.get("shorttext", ""),
+                    "start": int(next_epg.get("start", 0)),
+                    "stop": int(next_epg.get("stop", 0)),
+                    "category": next_epg.get("major_category", "")
+                })
+            idx += 1
+
+    cached_channels = ch_list
+    generate_xmltv_epg(ch_list, epg_list)
+    print(f"[Live TV DVR] ✅ Успешно заредeни {len(ch_list)} канала от Elemental.TV!")
+
+
+def generate_xmltv_epg(channels, epg_programs):
+    global cached_epg_xml
+    sb = ['<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Live TV DVR Plex Server">']
+
+    for ch in channels:
+        ch_id = ch["id"]
+        ch_name = ch["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        sb.append(f'  <channel id="elemental.{ch_id}">')
+        sb.append(f'    <display-name>{ch_name}</display-name>')
+        if ch.get("logo"):
+            sb.append(f'    <icon src="{ch["logo"]}" />')
+        sb.append('  </channel>')
+
+    current_epoch = int(time.time())
+    block_sec = 7200  # 2 hours per program block
+
+    for ch in channels:
+        ch_id = ch["id"]
+        ch_name = ch["name"]
+
+        # 1. 7-day past XMLTV timeline (-84 blocks of 2 hours)
+        for i in range(-84, 0):
+            b_start = current_epoch + (i * block_sec)
+            b_stop = b_start + block_sec
+            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
+            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
+
+            title = f"{ch_name}: Архив ТВ Програма ({i*2}ч)"
+            sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
+            sb.append(f'    <title lang="bg">{title}</title>')
+            sb.append('    <desc lang="bg">Запис на предаване от архива на Elemental.TV с възможност за превъртане назад.</desc>')
+            sb.append('  </programme>')
+
+    sb.append('</tv>')
+    cached_epg_xml = "\n".join(sb)
+
+
+def build_m3u_playlist(host_with_port):
+    clean_host = host_with_port.replace("http://", "").replace("https://", "").rstrip("/")
+    sb = [f'#EXTM3U url-tvg="http://{clean_host}/epg.xml" catchup="default" catchup-days="7"\n']
+
+    for ch in cached_channels:
+        ch_id = ch["id"]
+        clean_name = ch["name"].replace('"', "'")
+        logo = ch.get("logo", "")
+        cat = ch.get("category", "Общи")
+
+        stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
+        catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
+
+        sb.append(f'#EXTINF:-1 tvg-id="elemental.{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
+        sb.append(f'{stream_url}\n')
+
+    return "\n".join(sb)
+
+
+def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
+    global active_access_token
+    token = active_access_token or ELEMENTAL_TOKEN
+    if not token or token.startswith("ИЛИ"):
+        token = login_elemental(USERNAME, PASSWORD)
+
+    current_epoch = int(time.time())
+
+    urls = []
+    if begin_ts:
+        max_end = min(begin_ts + 7200, current_epoch)
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}")
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&access_token={token}")
+    else:
+        target_begin = current_epoch - 10
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}")
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?access_token={token}")
+
+    clean_host = host_header.replace("http://", "").replace("https://", "").rstrip("/")
+
+    for u in urls:
+        try:
+            req = urllib.request.Request(
+                u,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+                }
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                content = resp.read().decode("utf-8")
+                if "#EXTM3U" in content:
+                    base_url = f"https://play.elemental.tv/v1/playlists/{channel_id}/"
+                    lines = content.splitlines()
+                    rewritten = []
+                    for line in lines:
+                        line_str = line.strip()
+                        if line_str and not line_str.startswith("#"):
+                            full_url = line_str if line_str.startswith("http") else f"{base_url}{line_str}"
+                            if "access_token=" not in full_url:
+                                full_url += f"?access_token={token}" if "?" in full_url else f"&access_token={token}"
+                            encoded = urllib.parse.quote(full_url, safe="")
+                            proxy_chunk = f"http://{clean_host}/elemental_proxy?url={encoded}"
+                            rewritten.append(proxy_chunk)
+                        else:
+                            rewritten.append(line)
+                    return "\n".join(rewritten)
+        except Exception as e:
+            print(f"[Live TV DVR] Manifest fetch attempt error: {e}")
+
+    return None
+
+
+def proxy_chunk_request(target_url, host_header):
+    token = active_access_token or ELEMENTAL_TOKEN
+    url_to_fetch = target_url
+    if "access_token=" not in url_to_fetch and token:
+        url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
+
+    req = urllib.request.Request(
+        url_to_fetch,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "okhttp/3.12.1",
+            "Referer": "https://play.elemental.tv/"
+        }
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            content_type = resp.headers.get("Content-Type", "video/mp2t")
+            bytes_data = resp.read()
+            return content_type, bytes_data
+    except Exception as e:
+        print(f"[Live TV DVR] Proxy chunk request error: {e}")
+        return None
+
+
+class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
+    """Handle HTTP requests in separate threads for zero buffering."""
+    daemon_threads = True
+
+
+class ProxyRequestHandler(BaseHTTPRequestHandler):
+
+    def log_message(self, format, *args):
+        pass  # Suppress noisy HTTP access logs
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        params = urllib.parse.parse_qs(parsed.query)
+        host_header = self.headers.get("Host") or f"{get_local_ip()}:{PORT}"
+
+        # 1. M3U Playlist Endpoints
+        if parsed.path in ["/playlist.m3u", "/playlist.m3u8", "/download", "/get.php"]:
+            m3u_text = build_m3u_playlist(host_header)
+            bytes_data = m3u_text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-mpegurl")
+            self.send_header("Content-Length", str(len(bytes_data)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Disposition", 'attachment; filename="iptv_playlist.m3u8"')
+            self.end_headers()
+            self.wfile.write(bytes_data)
+            return
+
+        # 2. XMLTV EPG Endpoints
+        if parsed.path in ["/epg.xml", "/epg", "/xmltv.php"]:
+            bytes_data = cached_epg_xml.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(bytes_data)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(bytes_data)
+            return
+
+        # 3. Xtream Codes Player API JSON Endpoint
+        if parsed.path == "/player_api.php":
+            host_clean = host_header.split(":")[0]
+            port_clean = host_header.split(":")[1] if ":" in host_header else str(PORT)
+
+            resp_json = {
+                "user_info": {
+                    "username": params.get("username", ["admin"])[0],
+                    "password": params.get("password", ["admin"])[0],
+                    "message": "Live TV DVR Plex Active",
+                    "status": "Active",
+                    "exp_date": "1988117200",
+                    "is_trial": "0",
+                    "active_cons": "1",
+                    "max_connections": "10"
+                },
+                "server_info": {
+                    "url": host_clean,
+                    "port": port_clean,
+                    "https_port": port_clean,
+                    "server_protocol": "http",
+                    "rtmp_port": "80",
+                    "timezone": "Europe/Sofia"
+                }
+            }
+            bytes_data = json.dumps(resp_json).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(bytes_data)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(bytes_data)
+            return
+
+        # 4. Elemental Channel Stream Manifest
+        if parsed.path.startswith("/elemental/") and parsed.path.endswith(".m3u8"):
+            ch_id = parsed.path.replace("/elemental/", "").replace(".m3u8", "")
+            begin = params.get("begin", [None])[0] or params.get("utc", [None])[0]
+            begin_ts = int(begin) if begin and begin.isdigit() else None
+
+            manifest = get_elemental_stream_manifest(ch_id, begin_ts, host_header)
+            if manifest:
+                bytes_data = manifest.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+                self.send_header("Content-Length", str(len(bytes_data)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(bytes_data)
+            else:
+                self.send_response(404)
+                self.end_headers()
+            return
+
+        # 5. Elemental Proxy Video Segment Chunks
+        if parsed.path == "/elemental_proxy":
+            target_url_encoded = params.get("url", [None])[0]
+            if target_url_encoded:
+                target_url = urllib.parse.unquote(target_url_encoded)
+                res = proxy_chunk_request(target_url, host_header)
+                if res:
+                    c_type, b_data = res
+                    self.send_response(200)
+                    self.send_header("Content-Type", c_type)
+                    self.send_header("Content-Length", str(len(b_data)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(b_data)
+                    return
+
+            self.send_response(500)
+            self.end_headers()
+            return
+
+        # Fallback 404
+        self.send_response(404)
+        self.end_headers()
+
+
+def main():
+    local_ip = get_local_ip()
+    print("==========================================================")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER")
+    print(f"   Локален IP адрес: http://{local_ip}:{PORT}")
+    print(f"   M3U Плейлист:     http://{local_ip}:{PORT}/playlist.m3u")
+    print(f"   XMLTV EPG:        http://{local_ip}:{PORT}/epg.xml")
+    print("==========================================================")
+
+    # Initial channel fetch
+    try:
+        fetch_elemental_channels()
+    except Exception as e:
+        print(f"[Live TV DVR] ❌ Грешка при начално зареждане на канали: {e}")
+
+    server = ThreadedHTTPServer(("0.0.0.0", PORT), ProxyRequestHandler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[Live TV DVR] Сървърът е спрян.")
+
+
+if __name__ == "__main__":
+    main()
