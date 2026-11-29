@@ -1,7 +1,10 @@
-FROM python:3.11-alpine
+ARG BUILD_FROM
+FROM ${BUILD_FROM}
 
 ENV LANG C.UTF-8
-ENV PYTHONUNBUFFERED 1
+
+# Install Python3 and HTTP dependencies
+RUN apk add --no-cache python3 py3-pip py3-requests py3-urllib3
 
 WORKDIR /app
 COPY run.py /app/run.py
