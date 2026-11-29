@@ -53,12 +53,25 @@ def sanitize_header(val):
 def get_local_ip():
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.178.1", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(("8.8.8.8", 80))
         ip = s.getsockname()[0]
         s.close()
-        return ip
+        if ip and not ip.startswith("127."):
+            return ip
     except Exception:
-        return "127.0.0.1"
+        pass
+
+    return "127.0.0.1"
 
 
 def login_elemental(user, pwd):
@@ -449,7 +462,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 def main():
     local_ip = get_local_ip()
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.2")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.3")
     print(f"   Локален IP адрес: http://{local_ip}:{PORT}")
     print(f"   M3U Плейлист:     http://{local_ip}:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://{local_ip}:{PORT}/epg.xml")
