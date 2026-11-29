@@ -219,9 +219,50 @@ def fetch_elemental_channels():
                 })
             idx += 1
 
+    ch_ids = [ch["id"] for ch in ch_list]
+    print(f"[Live TV DVR] Зареждане на EPG програма за {len(ch_ids)} канала...")
+    seen_events = set()
+    for prog in epg_list:
+        seen_events.add((prog["channel_id"], prog["start"]))
+
+    try:
+        # Fetch real EPG across 4 days: -1 (yesterday), 0 (today), 1 (tomorrow), 2 (day after tomorrow)
+        for offset in [-1, 0, 1, 2]:
+            items = [{"id": cid, "offset": offset, "utcOffset": -120} for cid in ch_ids]
+            e_req = urllib.request.Request(
+                "https://play.elemental.tv/v1/epgs/day",
+                data=json.dumps({"channels": items}).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "User-Agent": "okhttp/3.12.1",
+                    "Content-Type": "application/json"
+                }
+            )
+            with urllib.request.urlopen(e_req, timeout=15) as e_resp:
+                e_data = json.loads(e_resp.read().decode("utf-8")).get("data", [])
+                for prog in e_data:
+                    cid = prog.get("chanId") or prog.get("chan_id")
+                    st = prog.get("start")
+                    sp = prog.get("stop")
+                    tit = prog.get("title")
+                    if cid and st and sp and tit:
+                        key = (str(cid), int(st))
+                        if key not in seen_events:
+                            seen_events.add(key)
+                            epg_list.append({
+                                "channel_id": str(cid),
+                                "title": tit,
+                                "desc": prog.get("fulltext") or prog.get("shorttext") or prog.get("subtitle") or "",
+                                "start": int(st),
+                                "stop": int(sp),
+                                "category": prog.get("major_category") or ""
+                            })
+    except Exception as e:
+        print(f"[Live TV DVR] EPG /epgs/day fetch error: {e}")
+
     cached_channels = ch_list
     generate_xmltv_epg(ch_list, epg_list)
-    print(f"[Live TV DVR] ✅ Успешно заредeни {len(ch_list)} канала от Elemental.TV!")
+    print(f"[Live TV DVR] ✅ Успешно заредeни {len(ch_list)} канала и {len(epg_list)} EPG предавания от Elemental.TV!")
 
 
 def xml_escape(text):
@@ -248,57 +289,27 @@ def generate_xmltv_epg(channels, epg_programs):
             sb.append(f'    <icon src="{xml_escape(ch["logo"])}" />')
         sb.append('  </channel>')
 
-    current_epoch = int(time.time())
-    block_sec = 7200  # 2 hours per program block
+    # Sort all real EPG programs by start time
+    epg_programs_sorted = sorted(epg_programs, key=lambda x: x.get("start", 0))
 
-    # 1. Real current and upcoming EPG programs from Elemental.TV
-    for prog in epg_programs:
+    # Add all real EPG programs with standard UTC format
+    for prog in epg_programs_sorted:
         ch_id = xml_escape(prog.get("channel_id", ""))
-        title = xml_escape(prog.get("title") or "Предаване на живо")
+        title = xml_escape(prog.get("title") or "Телевизионна програма")
         desc = xml_escape(prog.get("desc") or "")
         start_ts = prog.get("start", 0)
         stop_ts = prog.get("stop", 0)
         cat = xml_escape(prog.get("category") or "")
 
         if start_ts and stop_ts and stop_ts > start_ts:
-            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(start_ts))
-            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(stop_ts))
+            t_start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(start_ts))
+            t_stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(stop_ts))
             sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
             sb.append(f'    <title lang="bg">{title}</title>')
             if desc:
                 sb.append(f'    <desc lang="bg">{desc}</desc>')
             if cat:
                 sb.append(f'    <category lang="bg">{cat}</category>')
-            sb.append('  </programme>')
-
-    for ch in channels:
-        ch_id = xml_escape(ch["id"])
-        ch_name = xml_escape(ch["name"])
-
-        # 2. 7-day past XMLTV timeline (-84 blocks of 2 hours)
-        for i in range(-84, 0):
-            b_start = current_epoch + (i * block_sec)
-            b_stop = b_start + block_sec
-            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
-            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
-
-            title = f"{ch_name}: Архив ТВ Програма ({i*2}ч)"
-            sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
-            sb.append(f'    <title lang="bg">{title}</title>')
-            sb.append('    <desc lang="bg">Запис на предаване от архива на Elemental.TV с възможност за превъртане назад.</desc>')
-            sb.append('  </programme>')
-
-        # 3. Future schedule fallback (next 24 hours: 12 blocks of 2 hours) so Plex grid guide always has upcoming slots
-        for i in range(0, 12):
-            b_start = current_epoch + (i * block_sec)
-            b_stop = b_start + block_sec
-            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
-            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
-
-            title = f"{ch_name}: Програма На Живо" if i == 0 else f"{ch_name}: Програма (+{i*2}ч)"
-            sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
-            sb.append(f'    <title lang="bg">{title}</title>')
-            sb.append('    <desc lang="bg">Телевизионно предаване на живо от Elemental.TV.</desc>')
             sb.append('  </programme>')
 
     sb.append('</tv>')
@@ -559,7 +570,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.9")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.1.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
