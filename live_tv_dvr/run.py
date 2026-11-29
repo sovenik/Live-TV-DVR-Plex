@@ -51,27 +51,39 @@ def sanitize_header(val):
 
 
 def get_local_ip():
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("192.168.178.1", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        if ip and not ip.startswith("127."):
-            return ip
-    except Exception:
-        pass
+    # 1. Try Home Assistant Supervisor Network API
+    supervisor_token = os.getenv("SUPERVISOR_TOKEN")
+    if supervisor_token:
+        try:
+            req = urllib.request.Request(
+                "http://supervisor/network/info",
+                headers={"Authorization": f"Bearer {supervisor_token}"}
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                interfaces = data.get("data", {}).get("interfaces", [])
+                for iface in interfaces:
+                    ipv4_addrs = iface.get("ipv4", {}).get("address", [])
+                    for addr in ipv4_addrs:
+                        ip = addr.split("/")[0]
+                        if ip and not ip.startswith("127.") and not ip.startswith("172."):
+                            return ip
+        except Exception:
+            pass
 
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        if ip and not ip.startswith("127."):
-            return ip
-    except Exception:
-        pass
+    # 2. Try socket connection to local gateway
+    for target_ip in ["192.168.178.1", "192.168.1.1", "192.168.0.1", "8.8.8.8"]:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((target_ip, 80))
+            ip = s.getsockname()[0]
+            s.close()
+            if ip and not ip.startswith("127.") and not ip.startswith("172."):
+                return ip
+        except Exception:
+            pass
 
-    return "127.0.0.1"
+    return "192.168.178.X"
 
 
 def login_elemental(user, pwd):
@@ -462,7 +474,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 def main():
     local_ip = get_local_ip()
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.3")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.4")
     print(f"   Локален IP адрес: http://{local_ip}:{PORT}")
     print(f"   M3U Плейлист:     http://{local_ip}:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://{local_ip}:{PORT}/epg.xml")
