@@ -71,8 +71,8 @@ def get_local_ip():
         except Exception:
             pass
 
-    # 2. Try socket connection to local gateway
-    for target_ip in ["192.168.178.1", "192.168.1.1", "192.168.0.1", "8.8.8.8"]:
+    # 2. Try socket connections to local network gateways
+    for target_ip in ["192.168.178.1", "192.168.1.1", "192.168.0.1", "10.0.0.1", "8.8.8.8"]:
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.connect((target_ip, 80))
@@ -83,7 +83,16 @@ def get_local_ip():
         except Exception:
             pass
 
-    return "192.168.178.X"
+    # 3. Try hostname resolving
+    try:
+        host_name = socket.gethostname()
+        host_ip = socket.gethostbyname(host_name)
+        if host_ip and not host_ip.startswith("127.") and not host_ip.startswith("172."):
+            return host_ip
+    except Exception:
+        pass
+
+    return "127.0.0.1"
 
 
 def login_elemental(user, pwd):
@@ -474,7 +483,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 def main():
     local_ip = get_local_ip()
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.4")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.5")
     print(f"   Локален IP адрес: http://{local_ip}:{PORT}")
     print(f"   M3U Плейлист:     http://{local_ip}:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://{local_ip}:{PORT}/epg.xml")
