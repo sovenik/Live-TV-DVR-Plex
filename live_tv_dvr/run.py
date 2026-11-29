@@ -63,11 +63,13 @@ def get_local_ip():
 
 def login_elemental(user, pwd):
     global active_access_token
+
+    if ELEMENTAL_TOKEN and not ELEMENTAL_TOKEN.startswith("ИЛИ"):
+        active_access_token = ELEMENTAL_TOKEN
+        return ELEMENTAL_TOKEN
+
     if not user or not pwd:
-        if ELEMENTAL_TOKEN and not ELEMENTAL_TOKEN.startswith("ИЛИ"):
-            active_access_token = ELEMENTAL_TOKEN
-            return ELEMENTAL_TOKEN
-        raise ValueError("Моля въведете имейл и парола за Elemental.TV!")
+        raise ValueError("Моля въведете имейл и парола в таб Configuration на добавката в Home Assistant!")
 
     url = "https://play.elemental.tv/v1/users/login"
     payload = json.dumps({
@@ -86,19 +88,30 @@ def login_elemental(user, pwd):
         method="POST"
     )
 
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
-        token = (
-            body.get("data", {}).get("access_token") or
-            body.get("data", {}).get("token") or
-            body.get("access_token") or
-            body.get("token")
-        )
-        if not token:
-            raise ValueError("Не беше получен access_token от Elemental.TV")
-        active_access_token = str(token).strip()
-        print(f"[Live TV DVR] ✅ Успешен вход в Elemental.TV! Token: {active_access_token[:15]}...")
-        return active_access_token
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            token = (
+                body.get("data", {}).get("access_token") or
+                body.get("data", {}).get("token") or
+                body.get("access_token") or
+                body.get("token")
+            )
+            if not token:
+                raise ValueError("Не беше получен access_token от Elemental.TV. Проверете имейла и паролата.")
+            active_access_token = str(token).strip()
+            print(f"[Live TV DVR] ✅ Успешен вход в Elemental.TV! Token: {active_access_token[:15]}...")
+            return active_access_token
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        try:
+            err_json = json.loads(err_body)
+            msg = err_json.get("message") or err_json.get("error_info", {}).get("description") or "Невалидни данни за вход"
+            raise ValueError(f"Elemental.TV: {msg}")
+        except Exception:
+            if e.code == 400:
+                raise ValueError("Грешен имейл или парола за Elemental.TV! Моля проверете данните си в таб Configuration.")
+            raise ValueError(f"Грешка при вход в Elemental.TV (код: {e.code})")
 
 
 def fetch_elemental_channels():
@@ -436,17 +449,19 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 def main():
     local_ip = get_local_ip()
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.2")
     print(f"   Локален IP адрес: http://{local_ip}:{PORT}")
     print(f"   M3U Плейлист:     http://{local_ip}:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://{local_ip}:{PORT}/epg.xml")
     print("==========================================================")
 
-    # Initial channel fetch
-    try:
-        fetch_elemental_channels()
-    except Exception as e:
-        print(f"[Live TV DVR] ❌ Грешка при начално зареждане на канали: {e}")
+    if not USERNAME and not PASSWORD and not ELEMENTAL_TOKEN:
+        print("[Live TV DVR] ⚠️ Моля въведете вашите Elemental.TV имейл и парола в таб Configuration на добавката!")
+    else:
+        try:
+            fetch_elemental_channels()
+        except Exception as e:
+            print(f"[Live TV DVR] ❌ Грешка при начално зареждане на канали: {e}")
 
     server = ThreadedHTTPServer(("0.0.0.0", PORT), ProxyRequestHandler)
     try:
