@@ -226,9 +226,9 @@ def fetch_elemental_channels():
         seen_events.add((prog["channel_id"], prog["start"]))
 
     try:
-        # Fetch real EPG across 4 days: -1 (yesterday), 0 (today), 1 (tomorrow), 2 (day after tomorrow)
-        for offset in [-1, 0, 1, 2]:
-            items = [{"id": cid, "offset": offset, "utcOffset": -120} for cid in ch_ids]
+        # Fetch real EPG across 5 days: -2 (2 days ago), -1 (yesterday), 0 (today), 1 (tomorrow), 2 (day after tomorrow)
+        for offset in [-2, -1, 0, 1, 2]:
+            items = [{"id": cid, "offset": offset, "utcOffset": 0} for cid in ch_ids]
             e_req = urllib.request.Request(
                 "https://play.elemental.tv/v1/epgs/day",
                 data=json.dumps({"channels": items}).encode("utf-8"),
@@ -570,7 +570,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.1.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.1.1")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
