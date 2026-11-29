@@ -22,6 +22,7 @@ options = {
     "username": "",
     "password": "",
     "elemental_token": "",
+    "host_ip": "",
     "server_port": 8080
 }
 
@@ -36,6 +37,7 @@ PROVIDER_MODE = options.get("provider_mode", "ELEMENTAL").upper()
 USERNAME = options.get("username", "").strip()
 PASSWORD = options.get("password", "").strip()
 ELEMENTAL_TOKEN = options.get("elemental_token", "").strip()
+CONFIG_HOST_IP = options.get("host_ip", "").strip()
 PORT = int(options.get("server_port", 8080))
 
 active_access_token = ""
@@ -51,6 +53,9 @@ def sanitize_header(val):
 
 
 def get_local_ip():
+    if CONFIG_HOST_IP:
+        return CONFIG_HOST_IP
+
     # 1. Try Home Assistant Supervisor Network API
     supervisor_token = os.getenv("SUPERVISOR_TOKEN")
     if supervisor_token:
@@ -71,7 +76,7 @@ def get_local_ip():
         except Exception:
             pass
 
-    # 2. Try socket connections to local network gateways
+    # 2. Try socket UDP connections to local network gateways
     for target in ["192.168.178.1", "192.168.1.1", "192.168.0.1", "10.0.0.1", "8.8.8.8"]:
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -371,7 +376,15 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         params = urllib.parse.parse_qs(parsed.query)
-        host_header = self.headers.get("Host") or f"{get_local_ip()}:{PORT}"
+
+        # Use host header directly from client request
+        client_host = self.headers.get("Host")
+        if CONFIG_HOST_IP:
+            host_header = f"{CONFIG_HOST_IP}:{PORT}"
+        elif client_host:
+            host_header = client_host
+        else:
+            host_header = f"{get_local_ip()}:{PORT}"
 
         # 1. M3U Playlist Endpoints
         if parsed.path in ["/playlist.m3u", "/playlist.m3u8", "/download", "/get.php"]:
@@ -477,12 +490,14 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    local_ip = get_local_ip()
+    display_ip = CONFIG_HOST_IP or get_local_ip()
+    ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
+
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.6")
-    print(f"   Локален IP адрес: http://{local_ip}:{PORT}")
-    print(f"   M3U Плейлист:     http://{local_ip}:{PORT}/playlist.m3u")
-    print(f"   XMLTV EPG:        http://{local_ip}:{PORT}/epg.xml")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.7")
+    print(f"   Локален IP адрес: {ip_label}")
+    print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
+    print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
     print("==========================================================")
 
     if not USERNAME and not PASSWORD and not ELEMENTAL_TOKEN:
