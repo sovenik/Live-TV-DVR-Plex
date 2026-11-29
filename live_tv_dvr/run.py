@@ -307,19 +307,19 @@ def generate_xmltv_epg(channels, epg_programs):
 
 def build_m3u_playlist(host_with_port):
     clean_host = host_with_port.replace("http://", "").replace("https://", "").rstrip("/")
-    sb = [f'#EXTM3U url-tvg="http://{clean_host}/epg.xml" catchup="default" catchup-days="7"\n']
+    sb = [f'#EXTM3U url-tvg="http://{clean_host}/epg.xml" catchup="default" catchup-days="7"']
 
-    for ch in cached_channels:
+    for idx, ch in enumerate(cached_channels, start=1):
         ch_id = ch["id"]
         clean_name = ch["name"].replace('"', "'")
         logo = ch.get("logo", "")
         cat = ch.get("category", "Общи")
 
         stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
-        catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
+        catchup_source = f"{stream_url}?begin={{utc}}&utc={{utc}}&start={{utc}}"
 
-        sb.append(f'#EXTINF:-1 tvg-id="elemental.{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
-        sb.append(f'{stream_url}\n')
+        sb.append(f'#EXTINF:-1 tvg-id="elemental.{ch_id}" tvg-name="{clean_name}" tvg-chno="{idx}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
+        sb.append(stream_url)
 
     return "\n".join(sb)
 
@@ -559,7 +559,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.8")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.9")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
