@@ -72,25 +72,16 @@ def get_local_ip():
             pass
 
     # 2. Try socket connections to local network gateways
-    for target_ip in ["192.168.178.1", "192.168.1.1", "192.168.0.1", "10.0.0.1", "8.8.8.8"]:
+    for target in ["192.168.178.1", "192.168.1.1", "192.168.0.1", "10.0.0.1", "8.8.8.8"]:
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect((target_ip, 80))
+            s.connect((target, 80))
             ip = s.getsockname()[0]
             s.close()
             if ip and not ip.startswith("127.") and not ip.startswith("172."):
                 return ip
         except Exception:
             pass
-
-    # 3. Try hostname resolving
-    try:
-        host_name = socket.gethostname()
-        host_ip = socket.gethostbyname(host_name)
-        if host_ip and not host_ip.startswith("127.") and not host_ip.startswith("172."):
-            return host_ip
-    except Exception:
-        pass
 
     return "127.0.0.1"
 
@@ -310,7 +301,9 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
                 u,
                 headers={
                     "Authorization": f"Bearer {token}",
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    "Referer": "https://play.elemental.tv/",
+                    "Origin": "https://play.elemental.tv"
                 }
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -343,22 +336,25 @@ def proxy_chunk_request(target_url, host_header):
     if "access_token=" not in url_to_fetch and token:
         url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
 
-    req = urllib.request.Request(
-        url_to_fetch,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "User-Agent": "okhttp/3.12.1",
-            "Referer": "https://play.elemental.tv/"
-        }
-    )
+    req_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Origin": "https://play.elemental.tv",
+        "Referer": "https://play.elemental.tv/"
+    }
+
+    req = urllib.request.Request(url_to_fetch, headers=req_headers)
 
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             content_type = resp.headers.get("Content-Type", "video/mp2t")
             bytes_data = resp.read()
             return content_type, bytes_data
+    except urllib.error.HTTPError as e:
+        print(f"[Live TV DVR] Proxy chunk HTTP {e.code} for: {url_to_fetch[:80]}")
+        return None
     except Exception as e:
-        print(f"[Live TV DVR] Proxy chunk request error: {e}")
+        print(f"[Live TV DVR] Proxy chunk error: {e}")
         return None
 
 
@@ -483,7 +479,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 def main():
     local_ip = get_local_ip()
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.5")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.0.6")
     print(f"   Локален IP адрес: http://{local_ip}:{PORT}")
     print(f"   M3U Плейлист:     http://{local_ip}:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://{local_ip}:{PORT}/epg.xml")
