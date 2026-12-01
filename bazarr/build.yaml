@@ -1,0 +1,6 @@
+build_from:
+  aarch64: "lscr.io/linuxserver/bazarr:latest"
+  amd64: "lscr.io/linuxserver/bazarr:latest"
+  armhf: "lscr.io/linuxserver/bazarr:latest"
+  armv7: "lscr.io/linuxserver/bazarr:latest"
+  i386: "lscr.io/linuxserver/bazarr:latest"

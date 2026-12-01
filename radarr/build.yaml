@@ -1,0 +1,6 @@
+build_from:
+  aarch64: "lscr.io/linuxserver/radarr:latest"
+  amd64: "lscr.io/linuxserver/radarr:latest"
+  armhf: "lscr.io/linuxserver/radarr:latest"
+  armv7: "lscr.io/linuxserver/radarr:latest"
+  i386: "lscr.io/linuxserver/radarr:latest"

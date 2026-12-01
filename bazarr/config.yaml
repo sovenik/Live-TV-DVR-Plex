@@ -1,0 +1,19 @@
+name: "Bazarr"
+description: "Automatic Subtitle Downloader for Sonarr and Radarr with Bulgarian Subtitle Providers (Subs.sab.bz, OpenSubtitles, Podnapisi)"
+version: "1.4.3"
+slug: "bazarr"
+init: false
+hostnetwork: true
+arch:
+  - aarch64
+  - amd64
+  - armhf
+  - armv7
+  - i386
+ports:
+  6767/tcp: 6767
+ports_description:
+  6767/tcp: "Bazarr Web UI"
+map:
+  - media:rw
+  - share:rw

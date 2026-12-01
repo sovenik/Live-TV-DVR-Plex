@@ -1,0 +1,19 @@
+name: "Sonarr"
+description: "Smart TV Series Manager and Episode Downloader for Home Assistant"
+version: "4.0.9"
+slug: "sonarr"
+init: false
+hostnetwork: true
+arch:
+  - aarch64
+  - amd64
+  - armhf
+  - armv7
+  - i386
+ports:
+  8989/tcp: 8989
+ports_description:
+  8989/tcp: "Sonarr Web UI"
+map:
+  - media:rw
+  - share:rw
