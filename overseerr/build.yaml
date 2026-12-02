@@ -1,0 +1,6 @@
+build_from:
+  aarch64: "lscr.io/linuxserver/overseerr:latest"
+  amd64: "lscr.io/linuxserver/overseerr:latest"
+  armhf: "lscr.io/linuxserver/overseerr:latest"
+  armv7: "lscr.io/linuxserver/overseerr:latest"
+  i386: "lscr.io/linuxserver/overseerr:latest"
