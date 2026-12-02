@@ -1,6 +1,6 @@
 name: "Overseerr"
 description: "Request Management and Media Discovery tool for Plex, Radarr & Sonarr for Home Assistant"
-version: "1.33.2"
+version: "1.33.3"
 slug: "overseerr"
 init: false
 hostnetwork: true
@@ -15,5 +15,6 @@ ports:
 ports_description:
   5055/tcp: "Overseerr Web UI"
 map:
+  - config:rw
   - media:rw
   - share:rw
