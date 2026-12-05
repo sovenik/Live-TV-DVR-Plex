@@ -1,0 +1,21 @@
+name: "Transmission"
+description: "Fast, easy, and free BitTorrent client for Home Assistant and Radarr/Sonarr"
+version: "4.0.5"
+slug: "transmission"
+init: false
+hostnetwork: true
+arch:
+  - aarch64
+  - amd64
+  - armhf
+  - armv7
+  - i386
+ports:
+  9091/tcp: 9091
+  51413/tcp: 51413
+ports_description:
+  9091/tcp: "Transmission Web UI"
+  51413/tcp: "Torrent Peer Port"
+map:
+  - media:rw
+  - share:rw

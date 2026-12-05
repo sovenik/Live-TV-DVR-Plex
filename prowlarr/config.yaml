@@ -1,0 +1,19 @@
+name: "Prowlarr"
+description: "Indexer Manager for Torrent Trackers (Zamunda, Zelka, TorrentLeech, 1337x) for Radarr and Sonarr"
+version: "1.21.2"
+slug: "prowlarr"
+init: false
+hostnetwork: true
+arch:
+  - aarch64
+  - amd64
+  - armhf
+  - armv7
+  - i386
+ports:
+  9696/tcp: 9696
+ports_description:
+  9696/tcp: "Prowlarr Web UI"
+map:
+  - config:rw
+  - share:rw

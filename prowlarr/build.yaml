@@ -1,0 +1,6 @@
+build_from:
+  aarch64: "lscr.io/linuxserver/prowlarr:latest"
+  amd64: "lscr.io/linuxserver/prowlarr:latest"
+  armhf: "lscr.io/linuxserver/prowlarr:latest"
+  armv7: "lscr.io/linuxserver/prowlarr:latest"
+  i386: "lscr.io/linuxserver/prowlarr:latest"

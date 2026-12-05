@@ -1,0 +1,6 @@
+build_from:
+  aarch64: "lscr.io/linuxserver/transmission:latest"
+  amd64: "lscr.io/linuxserver/transmission:latest"
+  armhf: "lscr.io/linuxserver/transmission:latest"
+  armv7: "lscr.io/linuxserver/transmission:latest"
+  i386: "lscr.io/linuxserver/transmission:latest"
