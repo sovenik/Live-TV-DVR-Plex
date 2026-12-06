@@ -347,7 +347,7 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
                         line_str = line.strip()
                         if line_str and not line_str.startswith("#"):
                             full_url = line_str if line_str.startswith("http") else f"{base_url}{line_str}"
-                            if "access_token=" not in full_url:
+                            if "access_token=" not in full_url and "/t." not in full_url:
                                 full_url += f"?access_token={token}" if "?" in full_url else f"&access_token={token}"
                             encoded = urllib.parse.quote(full_url, safe="")
                             proxy_chunk = f"http://{clean_host}/elemental_proxy?url={encoded}"
@@ -364,14 +364,12 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
 def proxy_chunk_request(target_url, host_header):
     token = active_access_token or ELEMENTAL_TOKEN
     url_to_fetch = target_url
-    if "access_token=" not in url_to_fetch and token:
+    if token and "access_token=" not in url_to_fetch and "/t." not in url_to_fetch:
         url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
 
     req_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "*/*",
-        "Origin": "https://play.elemental.tv",
-        "Referer": "https://play.elemental.tv/"
+        "User-Agent": "okhttp/3.12.1",
+        "Accept": "*/*"
     }
 
     req = urllib.request.Request(url_to_fetch, headers=req_headers)
@@ -528,7 +526,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.1")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
