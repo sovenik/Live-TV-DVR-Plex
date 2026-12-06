@@ -278,13 +278,14 @@ def generate_xmltv_epg(channels, epg_programs):
 
     current_epoch = int(time.time())
     top_of_hour = current_epoch - (current_epoch % 3600)  # Round down to top of current hour
-    block_sec = 3600  # 1 hour blocks
 
-    # Map of channel_id -> list of (start_epoch, stop_epoch) for REAL EPG programs
-    real_ranges = {}
+    timeline_start = top_of_hour - (168 * 3600)  # 7 days past
+    timeline_end = top_of_hour + (72 * 3600)     # 3 days future
+    block_sec = 3600                             # 1 hour blocks for gap filling
+
+    ch_programs_map = {}
     seen_programs = set()
 
-    # 2. Output REAL EPG programs FIRST so TiviMate prioritizes genuine titles
     for epg in epg_programs:
         ch_id = epg.get("channel_id")
         p_title = epg.get("title", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
@@ -296,58 +297,58 @@ def generate_xmltv_epg(channels, epg_programs):
             prog_key = (ch_id, p_start, p_stop)
             if prog_key not in seen_programs:
                 seen_programs.add(prog_key)
-                if ch_id not in real_ranges:
-                    real_ranges[ch_id] = []
-                real_ranges[ch_id].append((p_start, p_stop))
+                if ch_id not in ch_programs_map:
+                    ch_programs_map[ch_id] = []
+                ch_programs_map[ch_id].append({
+                    "start": p_start,
+                    "stop": p_stop,
+                    "title": p_title,
+                    "desc": p_desc
+                })
 
-                t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(p_start))
-                t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(p_stop))
+    def append_prog(ch_id, title, desc, start_ts, stop_ts):
+        t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(start_ts))
+        t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(stop_ts))
+        sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
+        sb.append(f'    <title lang="bg">{title}</title>')
+        if desc:
+            sb.append(f'    <desc lang="bg">{desc}</desc>')
+        sb.append('  </programme>')
 
-                sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
-                sb.append(f'    <title lang="bg">{p_title}</title>')
-                if p_desc:
-                    sb.append(f'    <desc lang="bg">{p_desc}</desc>')
-                sb.append('  </programme>')
+    def fill_gap(ch_id, ch_name, gap_start, gap_stop):
+        curr = gap_start
+        while curr < gap_stop:
+            next_step = min(curr + block_sec - (curr % block_sec), gap_stop)
+            if next_step <= curr:
+                next_step = min(curr + block_sec, gap_stop)
+            title = f"{ch_name} - Запис (Архив)" if curr < current_epoch else f"{ch_name} - ТВ Програма"
+            desc = "Запис на предаване от архива на Elemental.TV" if curr < current_epoch else "ТВ Програма на Elemental.TV"
+            append_prog(ch_id, title, desc, curr, next_step)
+            curr = next_step
 
-    # Helper function to check if a block (b_start, b_stop) overlaps with any REAL EPG program for channel_id
-    def overlaps_real(channel_id, b_start, b_stop):
-        ranges = real_ranges.get(channel_id, [])
-        for r_start, r_stop in ranges:
-            if b_start < r_stop and b_stop > r_start:
-                return True
-        return False
-
-    # 3. Output Past Catchup blocks ONLY for time ranges that do NOT overlap with real EPG programs
+    # Build seamless timeline for each channel
     for ch in channels:
         ch_id = ch["id"]
         ch_name = ch["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        real_progs = sorted(ch_programs_map.get(ch_id, []), key=lambda x: x["start"])
 
-        for i in range(-168, 0):
-            b_start = top_of_hour + (i * block_sec)
-            b_stop = b_start + block_sec
+        curr_time = timeline_start
 
-            if not overlaps_real(ch_id, b_start, b_stop):
-                t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
-                t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
-                title = f"{ch_name} - Запис (Архив)"
-                sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
-                sb.append(f'    <title lang="bg">{title}</title>')
-                sb.append('    <desc lang="bg">Запис на предаване от архива на Elemental.TV с възможност за превъртане назад.</desc>')
-                sb.append('  </programme>')
+        for p in real_progs:
+            p_start = p["start"]
+            p_stop = p["stop"]
 
-        # 4. Output Future EPG blocks ONLY for time ranges that do NOT overlap with real EPG programs
-        for i in range(0, 72):
-            b_start = top_of_hour + (i * block_sec)
-            b_stop = b_start + block_sec
+            # Fill gap before real program
+            if p_start > curr_time:
+                fill_gap(ch_id, ch_name, curr_time, p_start)
 
-            if not overlaps_real(ch_id, b_start, b_stop):
-                t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
-                t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
-                title = f"{ch_name} - ТВ Програма"
-                sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
-                sb.append(f'    <title lang="bg">{title}</title>')
-                sb.append('    <desc lang="bg">ТВ Програма на Elemental.TV</desc>')
-                sb.append('  </programme>')
+            # Output real program
+            append_prog(ch_id, p["title"], p["desc"], p_start, p_stop)
+            curr_time = max(curr_time, p_stop)
+
+        # Fill future gap after last real program
+        if curr_time < timeline_end:
+            fill_gap(ch_id, ch_name, curr_time, timeline_end)
 
     sb.append('</tv>')
     cached_epg_xml = "\n".join(sb)
@@ -624,7 +625,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.3.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.3.1")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
