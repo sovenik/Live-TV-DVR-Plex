@@ -3,7 +3,6 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-100% matched logic with ElementalClient.kt Android proxy.
 """
 
 import os
@@ -333,12 +332,13 @@ def rewrite_manifest_for_proxy(manifest, base_url, host_header, token):
             if trimmed.startswith("http://") or trimmed.startswith("https://"):
                 full_url = trimmed
             else:
-                if base_url.endsWith("/") if hasattr(base_url, "endsWith") else base_url.endswith("/") or trimmed.startswith("/"):
+                if base_url.endswith("/") if hasattr(base_url, "endswith") else base_url.endswith("/") or trimmed.startswith("/"):
                     full_url = f"{base_url}{trimmed}"
                 else:
                     full_url = f"{base_url}/{trimmed}"
 
-            if "access_token=" not in full_url and "token=" not in full_url and token:
+            # Only append access_token if path does NOT already contain /t. or token params
+            if "/t." not in full_url and "access_token=" not in full_url and "token=" not in full_url and token:
                 full_url += f"?access_token={token}" if "?" in full_url else f"&access_token={token}"
 
             encoded = urllib.parse.quote(full_url, safe="")
@@ -396,16 +396,19 @@ def proxy_chunk_request(target_url, host_header):
     token = active_access_token or ELEMENTAL_TOKEN
     url_to_fetch = target_url.strip()
 
-    if token and "access_token=" not in url_to_fetch:
-        url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
-
     req_headers = {
-        "Authorization": f"Bearer {token}",
-        "User-Agent": "okhttp/3.12.1",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "*/*",
         "Origin": "https://play.elemental.tv",
         "Referer": "https://play.elemental.tv/"
     }
+
+    # Only append token query param / Authorization header if URL path does NOT contain /t. (path token)
+    if "/t." not in url_to_fetch:
+        if token and "access_token=" not in url_to_fetch and "token=" not in url_to_fetch:
+            url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
+        if token:
+            req_headers["Authorization"] = f"Bearer {token}"
 
     req = urllib.request.Request(url_to_fetch, headers=req_headers)
 
@@ -570,7 +573,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.3")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.4")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
