@@ -47,6 +47,21 @@ cached_epg_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><tv></tv>"
 cached_playlist_m3u = "#EXTM3U\n"
 
 
+class PreservingRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Preserve Authorization and User-Agent headers across CDN HTTP 302 redirects."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req:
+            for h in ["Authorization", "User-Agent", "Origin", "Referer", "Accept"]:
+                val = req.headers.get(h)
+                if val:
+                    new_req.add_header(h, val)
+        return new_req
+
+
+http_opener = urllib.request.build_opener(PreservingRedirectHandler)
+
+
 def sanitize_header(val):
     if not val:
         return ""
@@ -65,7 +80,7 @@ def get_local_ip():
                 "http://supervisor/network/info",
                 headers={"Authorization": f"Bearer {supervisor_token}"}
             )
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with http_opener.open(req, timeout=3) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 interfaces = data.get("data", {}).get("interfaces", [])
                 for iface in interfaces:
@@ -129,7 +144,7 @@ def login_elemental(user, pwd):
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with http_opener.open(req, timeout=15) as resp:
             body = json.loads(resp.read().decode("utf-8"))
             token = (
                 body.get("data", {}).get("access_token") or
@@ -167,7 +182,7 @@ def fetch_elemental_channels():
             "https://play.elemental.tv/v1/channels/categories",
             headers={"Authorization": f"Bearer {token}", "User-Agent": "okhttp/3.12.1"}
         )
-        with urllib.request.urlopen(c_req, timeout=15) as c_resp:
+        with http_opener.open(c_req, timeout=15) as c_resp:
             c_data = json.loads(c_resp.read().decode("utf-8")).get("data", {})
             for k, v in c_data.items():
                 if isinstance(v, dict) and "name" in v:
@@ -184,7 +199,7 @@ def fetch_elemental_channels():
     ch_list = []
     epg_list = []
 
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with http_opener.open(req, timeout=15) as resp:
         body = json.loads(resp.read().decode("utf-8")).get("data", {})
         idx = 1
         for ch_id, ch_obj in body.items():
@@ -318,7 +333,7 @@ def rewrite_manifest_for_proxy(manifest, base_url, host_header, token):
             if trimmed.startswith("http://") or trimmed.startswith("https://"):
                 full_url = trimmed
             else:
-                if base_url.endswith("/") or trimmed.startswith("/"):
+                if base_url.endsWith("/") if hasattr(base_url, "endsWith") else base_url.endswith("/") or trimmed.startswith("/"):
                     full_url = f"{base_url}{trimmed}"
                 else:
                     full_url = f"{base_url}/{trimmed}"
@@ -366,7 +381,7 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
                     "Origin": "https://play.elemental.tv"
                 }
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with http_opener.open(req, timeout=10) as resp:
                 content = resp.read().decode("utf-8")
                 if "#EXTM3U" in content:
                     base_url = f"https://play.elemental.tv/v1/playlists/{channel_id}/"
@@ -381,7 +396,7 @@ def proxy_chunk_request(target_url, host_header):
     token = active_access_token or ELEMENTAL_TOKEN
     url_to_fetch = target_url.strip()
 
-    if "access_token=" not in url_to_fetch and token:
+    if token and "access_token=" not in url_to_fetch:
         url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
 
     req_headers = {
@@ -395,7 +410,7 @@ def proxy_chunk_request(target_url, host_header):
     req = urllib.request.Request(url_to_fetch, headers=req_headers)
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with http_opener.open(req, timeout=15) as resp:
             content_type = resp.headers.get("Content-Type", "video/mp2t")
             raw_bytes = resp.read()
 
@@ -555,7 +570,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.2")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.3")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
