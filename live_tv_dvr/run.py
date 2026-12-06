@@ -3,6 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
+100% matched logic with ElementalClient.kt Android proxy.
 """
 
 import os
@@ -306,6 +307,34 @@ def build_m3u_playlist(host_with_port):
     return "\n".join(sb)
 
 
+def rewrite_manifest_for_proxy(manifest, base_url, host_header, token):
+    lines = manifest.splitlines()
+    sb = []
+    clean_host = host_header.replace("http://", "").replace("https://", "").rstrip("/")
+
+    for line in lines:
+        trimmed = line.strip()
+        if trimmed and not trimmed.startswith("#"):
+            if trimmed.startswith("http://") or trimmed.startswith("https://"):
+                full_url = trimmed
+            else:
+                if base_url.endswith("/") or trimmed.startswith("/"):
+                    full_url = f"{base_url}{trimmed}"
+                else:
+                    full_url = f"{base_url}/{trimmed}"
+
+            if "access_token=" not in full_url and "token=" not in full_url and token:
+                full_url += f"?access_token={token}" if "?" in full_url else f"&access_token={token}"
+
+            encoded = urllib.parse.quote(full_url, safe="")
+            proxy_chunk = f"http://{clean_host}/elemental_proxy?url={encoded}"
+            sb.append(proxy_chunk)
+        else:
+            sb.append(line)
+
+    return "\n".join(sb)
+
+
 def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
     global active_access_token
     token = active_access_token or ELEMENTAL_TOKEN
@@ -341,20 +370,7 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
                 content = resp.read().decode("utf-8")
                 if "#EXTM3U" in content:
                     base_url = f"https://play.elemental.tv/v1/playlists/{channel_id}/"
-                    lines = content.splitlines()
-                    rewritten = []
-                    for line in lines:
-                        line_str = line.strip()
-                        if line_str and not line_str.startswith("#"):
-                            full_url = line_str if line_str.startswith("http") else f"{base_url}{line_str}"
-                            if "access_token=" not in full_url and "/t." not in full_url:
-                                full_url += f"?access_token={token}" if "?" in full_url else f"&access_token={token}"
-                            encoded = urllib.parse.quote(full_url, safe="")
-                            proxy_chunk = f"http://{clean_host}/elemental_proxy?url={encoded}"
-                            rewritten.append(proxy_chunk)
-                        else:
-                            rewritten.append(line)
-                    return "\n".join(rewritten)
+                    return rewrite_manifest_for_proxy(content, base_url, host_header, token)
         except Exception as e:
             print(f"[Live TV DVR] Manifest fetch attempt error: {e}")
 
@@ -363,13 +379,17 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
 
 def proxy_chunk_request(target_url, host_header):
     token = active_access_token or ELEMENTAL_TOKEN
-    url_to_fetch = target_url
-    if token and "access_token=" not in url_to_fetch and "/t." not in url_to_fetch:
+    url_to_fetch = target_url.strip()
+
+    if "access_token=" not in url_to_fetch and token:
         url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
 
     req_headers = {
+        "Authorization": f"Bearer {token}",
         "User-Agent": "okhttp/3.12.1",
-        "Accept": "*/*"
+        "Accept": "*/*",
+        "Origin": "https://play.elemental.tv",
+        "Referer": "https://play.elemental.tv/"
     }
 
     req = urllib.request.Request(url_to_fetch, headers=req_headers)
@@ -377,8 +397,17 @@ def proxy_chunk_request(target_url, host_header):
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             content_type = resp.headers.get("Content-Type", "video/mp2t")
-            bytes_data = resp.read()
-            return content_type, bytes_data
+            raw_bytes = resp.read()
+
+            # Handle sub-manifests (.m3u8) recursively exactly like ElementalClient.kt in Android
+            if "mpegurl" in content_type or "m3u8" in content_type or ".m3u8" in url_to_fetch:
+                manifest_text = raw_bytes.decode("utf-8", errors="ignore")
+                if "#EXTM3U" in manifest_text:
+                    base_url = url_to_fetch.rsplit("/", 1)[0] + "/"
+                    rewritten = rewrite_manifest_for_proxy(manifest_text, base_url, host_header, token)
+                    return "application/vnd.apple.mpegurl", rewritten.encode("utf-8")
+
+            return content_type, raw_bytes
     except urllib.error.HTTPError as e:
         print(f"[Live TV DVR] Proxy chunk HTTP {e.code} for: {url_to_fetch[:80]}")
         return None
@@ -526,7 +555,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.1")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.2")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
