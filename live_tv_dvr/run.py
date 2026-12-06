@@ -220,6 +220,7 @@ def fetch_elemental_channels():
                 "category": cat_name
             })
 
+            # Parse currentepg, nextepg and any full epg array returned by Elemental.TV API
             cur_epg = ch_obj.get("currentepg")
             if isinstance(cur_epg, dict):
                 epg_list.append({
@@ -241,6 +242,20 @@ def fetch_elemental_channels():
                     "stop": int(next_epg.get("stop", 0)),
                     "category": next_epg.get("major_category", "")
                 })
+
+            epg_arr = ch_obj.get("epg") or ch_obj.get("programs") or ch_obj.get("schedule") or []
+            if isinstance(epg_arr, list):
+                for item in epg_arr:
+                    if isinstance(item, dict):
+                        epg_list.append({
+                            "channel_id": str(ch_id),
+                            "title": item.get("title", ""),
+                            "desc": item.get("fulltext") or item.get("shorttext", ""),
+                            "start": int(item.get("start", 0)),
+                            "stop": int(item.get("stop", 0)),
+                            "category": item.get("major_category", "")
+                        })
+
             idx += 1
 
     cached_channels = ch_list
@@ -579,7 +594,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.7")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.8")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
