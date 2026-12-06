@@ -277,41 +277,14 @@ def generate_xmltv_epg(channels, epg_programs):
         sb.append('  </channel>')
 
     current_epoch = int(time.time())
-    top_of_hour = current_epoch - (current_epoch % 3600)  # Round down to exact top of the hour (e.g. 23:00)
-    block_sec = 3600  # 1 hour per clean block
+    top_of_hour = current_epoch - (current_epoch % 3600)  # Round down to top of current hour
+    block_sec = 3600  # 1 hour blocks
 
-    # 2. Output 7-day past Catchup replay blocks (-168 to 0 hours) on exact top of the hour
-    for ch in channels:
-        ch_id = ch["id"]
-        ch_name = ch["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-        for i in range(-168, 0):
-            b_start = top_of_hour + (i * block_sec)
-            b_stop = b_start + block_sec
-            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
-            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
-
-            title = f"{ch_name} - Запис (Архив)"
-            sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
-            sb.append(f'    <title lang="bg">{title}</title>')
-            sb.append('    <desc lang="bg">Запис на предаване от архива на Elemental.TV с възможност за превъртане назад.</desc>')
-            sb.append('  </programme>')
-
-        # 3. Output future 3-day EPG blocks (0 to +72 hours) on exact top of the hour
-        for i in range(0, 72):
-            b_start = top_of_hour + (i * block_sec)
-            b_stop = b_start + block_sec
-            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
-            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
-
-            title = f"{ch_name} - ТВ Програма"
-            sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
-            sb.append(f'    <title lang="bg">{title}</title>')
-            sb.append('    <desc lang="bg">ТВ Програма на Elemental.TV</desc>')
-            sb.append('  </programme>')
-
-    # 4. Overlay real live & future EPG program titles from Elemental.TV API over the timeline
+    # Map of channel_id -> list of (start_epoch, stop_epoch) for REAL EPG programs
+    real_ranges = {}
     seen_programs = set()
+
+    # 2. Output REAL EPG programs FIRST so TiviMate prioritizes genuine titles
     for epg in epg_programs:
         ch_id = epg.get("channel_id")
         p_title = epg.get("title", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
@@ -323,6 +296,10 @@ def generate_xmltv_epg(channels, epg_programs):
             prog_key = (ch_id, p_start, p_stop)
             if prog_key not in seen_programs:
                 seen_programs.add(prog_key)
+                if ch_id not in real_ranges:
+                    real_ranges[ch_id] = []
+                real_ranges[ch_id].append((p_start, p_stop))
+
                 t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(p_start))
                 t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(p_stop))
 
@@ -330,6 +307,46 @@ def generate_xmltv_epg(channels, epg_programs):
                 sb.append(f'    <title lang="bg">{p_title}</title>')
                 if p_desc:
                     sb.append(f'    <desc lang="bg">{p_desc}</desc>')
+                sb.append('  </programme>')
+
+    # Helper function to check if a block (b_start, b_stop) overlaps with any REAL EPG program for channel_id
+    def overlaps_real(channel_id, b_start, b_stop):
+        ranges = real_ranges.get(channel_id, [])
+        for r_start, r_stop in ranges:
+            if b_start < r_stop and b_stop > r_start:
+                return True
+        return False
+
+    # 3. Output Past Catchup blocks ONLY for time ranges that do NOT overlap with real EPG programs
+    for ch in channels:
+        ch_id = ch["id"]
+        ch_name = ch["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+        for i in range(-168, 0):
+            b_start = top_of_hour + (i * block_sec)
+            b_stop = b_start + block_sec
+
+            if not overlaps_real(ch_id, b_start, b_stop):
+                t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
+                t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
+                title = f"{ch_name} - Запис (Архив)"
+                sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
+                sb.append(f'    <title lang="bg">{title}</title>')
+                sb.append('    <desc lang="bg">Запис на предаване от архива на Elemental.TV с възможност за превъртане назад.</desc>')
+                sb.append('  </programme>')
+
+        # 4. Output Future EPG blocks ONLY for time ranges that do NOT overlap with real EPG programs
+        for i in range(0, 72):
+            b_start = top_of_hour + (i * block_sec)
+            b_stop = b_start + block_sec
+
+            if not overlaps_real(ch_id, b_start, b_stop):
+                t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
+                t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
+                title = f"{ch_name} - ТВ Програма"
+                sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
+                sb.append(f'    <title lang="bg">{title}</title>')
+                sb.append('    <desc lang="bg">ТВ Програма на Elemental.TV</desc>')
                 sb.append('  </programme>')
 
     sb.append('</tv>')
@@ -607,7 +624,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.9")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.3.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
