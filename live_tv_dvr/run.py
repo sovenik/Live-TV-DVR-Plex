@@ -262,7 +262,27 @@ def generate_xmltv_epg(channels, epg_programs):
             sb.append(f'    <icon src="{ch["logo"]}" />')
         sb.append('  </channel>')
 
-    # 2. Output ONLY real, genuine EPG programs from Elemental.TV API
+    current_epoch = int(time.time())
+    block_sec = 7200  # 2 hours per block
+
+    # 2. Output 7-day past Catchup replay timeline (-84 blocks) so TiviMate activates Catchup Replay buttons
+    for ch in channels:
+        ch_id = ch["id"]
+        ch_name = ch["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+        for i in range(-84, 0):
+            b_start = current_epoch + (i * block_sec)
+            b_stop = b_start + block_sec
+            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
+            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
+
+            title = f"{ch_name} - Запис (Архив)"
+            sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
+            sb.append(f'    <title lang="bg">{title}</title>')
+            sb.append('    <desc lang="bg">Запис на предаване от архива на Elemental.TV с възможност за превъртане назад.</desc>')
+            sb.append('  </programme>')
+
+    # 3. Output ONLY real, genuine EPG programs from Elemental.TV API
     seen_programs = set()
     for epg in epg_programs:
         ch_id = epg.get("channel_id")
@@ -559,7 +579,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.6")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.7")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
