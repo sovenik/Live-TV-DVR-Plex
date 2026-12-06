@@ -264,24 +264,37 @@ def generate_xmltv_epg(channels, epg_programs):
     current_epoch = int(time.time())
     block_sec = 7200  # 2 hours per program block
 
-    # 1. Past 7-day timeline for Catchup replay (-84 blocks of 2 hours)
     for ch in channels:
         ch_id = ch["id"]
         ch_name = ch["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+        # 1. Past 7-day timeline for Catchup replay (-84 blocks of 2 hours)
         for i in range(-84, 0):
             b_start = current_epoch + (i * block_sec)
             b_stop = b_start + block_sec
             t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
             t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
 
-            title = f"{ch_name}: Архив ТВ Програма ({i*2}ч)"
+            title = f"{ch_name}: Архив ТВ Програма"
             sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
             sb.append(f'    <title lang="bg">{title}</title>')
             sb.append('    <desc lang="bg">Запис на предаване от архива на Elemental.TV с възможност за превъртане назад.</desc>')
             sb.append('  </programme>')
 
-    # 2. Live & Future EPG programs from Elemental.TV
+        # 2. Future 3-day EPG timeline (+0 to +36 blocks of 2 hours) so no timeslot ever shows 'No information'
+        for i in range(0, 36):
+            b_start = current_epoch + (i * block_sec)
+            b_stop = b_start + block_sec
+            t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_start))
+            t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(b_stop))
+
+            title = f"{ch_name}: Програма"
+            sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
+            sb.append(f'    <title lang="bg">{title}</title>')
+            sb.append('    <desc lang="bg">ТВ Програма на Elemental.TV</desc>')
+            sb.append('  </programme>')
+
+    # 3. Overlay actual live & future EPG program titles from Elemental.TV API over the timeline
     for epg in epg_programs:
         ch_id = epg.get("channel_id")
         p_title = epg.get("title", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -573,7 +586,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.4")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.2.5")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
