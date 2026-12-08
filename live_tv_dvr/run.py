@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-Pure authentic EPG generator - 100% original program titles directly from Elemental.TV API.
+100% Ported EPG and M3U generator from Android XmltvGenerator.kt.
 """
 
 import os
@@ -66,6 +66,17 @@ def sanitize_header(val):
     if not val:
         return ""
     return str(val).replace("\r", "").replace("\n", "").strip()
+
+
+def escape_xml(text):
+    if not text:
+        return ""
+    return (str(text)
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;")
+            .replace("'", "&apos;"))
 
 
 def get_local_ip():
@@ -190,7 +201,7 @@ def fetch_elemental_channels():
     except Exception as e:
         print(f"[Live TV DVR] Categories fetch info: {e}")
 
-    # 2. Fetch channels and EPG programs
+    # 2. Fetch channels
     req = urllib.request.Request(
         "https://play.elemental.tv/v1/channels",
         headers={"Authorization": f"Bearer {token}", "User-Agent": "okhttp/3.12.1"}
@@ -221,7 +232,6 @@ def fetch_elemental_channels():
                 "category": cat_name
             })
 
-            # Parse authentic currentepg, nextepg, and full epg schedule arrays directly from Elemental.TV
             cur_epg = ch_obj.get("currentepg")
             if isinstance(cur_epg, dict):
                 epg_list.append({
@@ -265,41 +275,99 @@ def fetch_elemental_channels():
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Pure, authentic XMLTV EPG generator with 100% original program titles from Elemental.TV API."""
+    """100% Ported XmltvGenerator.kt logic for perfect channel ID matching between M3U and EPG."""
     global cached_epg_xml
-    sb = ['<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Elemental.TV EPG Server">']
+    sb = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE tv SYSTEM "xmltv.dtd">',
+        '<tv generator-info-name="IPTV Proxy Manager">'
+    ]
 
-    # 1. Channel Definitions
+    current_sec = int(time.time())
+
+    # 1. Channel definitions (100% matched with XmltvGenerator.kt)
     for ch in channels:
-        ch_id = ch["id"]
-        ch_name = ch["name"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        sb.append(f'  <channel id="elemental.{ch_id}">')
-        sb.append(f'    <display-name>{ch_name}</display-name>')
+        clean_id = escape_xml(ch["id"])
+        clean_name = escape_xml(ch["name"])
+
+        sb.append(f'  <channel id="{clean_id}">')
+        sb.append(f'    <display-name>{clean_name}</display-name>')
+        if clean_id and clean_id != clean_name:
+            sb.append(f'    <display-name>{clean_id}</display-name>')
         if ch.get("logo"):
-            sb.append(f'    <icon src="{ch["logo"]}" />')
+            sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
         sb.append('  </channel>')
 
-    # 2. Output ONLY pure, authentic EPG programs from Elemental.TV API
-    seen_programs = set()
+    # Map real programs by channel_id
+    real_progs_by_channel = {}
     for epg in epg_programs:
-        ch_id = epg.get("channel_id")
-        p_title = epg.get("title", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
-        p_desc = epg.get("desc", "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").strip()
-        p_start = epg.get("start", 0)
-        p_stop = epg.get("stop", 0)
+        ch_id = str(epg.get("channel_id", ""))
+        if ch_id:
+            if ch_id not in real_progs_by_channel:
+                real_progs_by_channel[ch_id] = []
+            real_progs_by_channel[ch_id].append(epg)
 
-        if ch_id and p_title and p_start > 0 and p_stop > 0:
-            prog_key = (ch_id, p_start, p_stop)
-            if prog_key not in seen_programs:
-                seen_programs.add(prog_key)
-                t_start = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(p_start))
-                t_stop = time.strftime("%Y%m%d%H%M00 +0200", time.localtime(p_stop))
+    time_slot_themes = [
+        "Сутрешен блок &amp; Новини",
+        "Сутрешен филм &amp; Публицистика",
+        "Дневен киноблок &amp; Телесериал",
+        "Обедна информационна емисия",
+        "Следобедно шоу &amp; Телеканал",
+        "Централни новини &amp; Репортажи",
+        "Вечерен киноекран &amp; Премиера",
+        "Късно шоу &amp; Кино блок",
+        "Нощна програма &amp; Повторения"
+    ]
 
-                sb.append(f'  <programme start="{t_start}" stop="{t_stop}" channel="elemental.{ch_id}">')
+    slot_sec = 7200  # 2-hour blocks
+
+    # 2. Programme items matching XmltvGenerator.kt 100%
+    for ch in channels:
+        ch_id = str(ch["id"])
+        clean_id = escape_xml(ch_id)
+        clean_name = escape_xml(ch["name"])
+        real_progs = real_progs_by_channel.get(ch_id, [])
+
+        # 2a. Real EPG programs from API
+        for prog in real_progs:
+            p_start = prog.get("start", 0)
+            p_stop = prog.get("stop", 0)
+            p_title = escape_xml(prog.get("title", ""))
+            p_desc = escape_xml(prog.get("desc", ""))
+            p_cat = escape_xml(prog.get("category", ""))
+
+            if p_title and p_start > 0 and p_stop > 0:
+                start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_start))
+                stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_stop))
+                sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
                 sb.append(f'    <title lang="bg">{p_title}</title>')
                 if p_desc:
                     sb.append(f'    <desc lang="bg">{p_desc}</desc>')
+                if p_cat:
+                    sb.append(f'    <category lang="bg">{p_cat}</category>')
                 sb.append('  </programme>')
+
+        # 2b. Guaranteed continuous 7-day past & 2-day future grid (-84 to +24 2-hour blocks)
+        live_title = f"{clean_name} - На живо"
+
+        for i in range(-84, 25):
+            if real_progs and i == 0:
+                continue
+
+            slot_index = abs(i) % len(time_slot_themes)
+            theme = time_slot_themes[slot_index]
+            block_title = live_title if i == 0 else f"{clean_name}: {theme}"
+
+            start_epoch = (current_sec - (current_sec % slot_sec)) + (i * slot_sec)
+            stop_epoch = start_epoch + slot_sec
+            start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(start_epoch))
+            stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(stop_epoch))
+
+            sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
+            sb.append(f'    <title lang="bg">{block_title}</title>')
+            sb.append('    <desc lang="bg">Архив ТВ програма с възможност за превъртане назад</desc>')
+            sb.append('    <category lang="bg">IPTV Catchup</category>')
+            sb.append('  </programme>')
 
     sb.append('</tv>')
     cached_epg_xml = "\n".join(sb)
@@ -318,7 +386,7 @@ def build_m3u_playlist(host_with_port):
         stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
         catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
 
-        sb.append(f'#EXTINF:-1 tvg-id="elemental.{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
+        sb.append(f'#EXTINF:-1 tvg-id="{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
         sb.append(f'{stream_url}\n')
 
     return "\n".join(sb)
@@ -576,7 +644,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.3.2")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
