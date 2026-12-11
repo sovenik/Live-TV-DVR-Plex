@@ -1,6 +1,6 @@
 name: "Kometa"
 description: "Plex Meta Manager - Automated Collections, IMDb Ratings & Artwork Overlays for Home Assistant"
-version: "2.1.1"
+version: "2.1.2"
 slug: "kometa"
 init: false
 hostnetwork: true
