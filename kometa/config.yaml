@@ -1,0 +1,16 @@
+name: "Kometa"
+description: "Plex Meta Manager - Automated Collections, IMDb Ratings & Artwork Overlays for Home Assistant"
+version: "2.1.0"
+slug: "kometa"
+init: false
+hostnetwork: true
+arch:
+  - aarch64
+  - amd64
+  - armhf
+  - armv7
+  - i386
+map:
+  - config:rw
+  - media:rw
+  - share:rw
