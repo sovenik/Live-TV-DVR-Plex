@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-100% Ported EPG and M3U generator with standard UTC timezone (+0000) formatting.
+100% Ported EPG generator with time-of-day logical theme mapping.
 """
 
 import os
@@ -274,8 +274,30 @@ def fetch_elemental_channels():
     print(f"[Live TV DVR] ✅ Успешно заредeни {len(ch_list)} канала от Elemental.TV!")
 
 
+def get_time_of_day_theme(ch_name, hour):
+    clean_name = escape_xml(ch_name)
+    if 6 <= hour < 9:
+        return f"{clean_name}: Сутрешен блок &amp; Новини"
+    elif 9 <= hour < 12:
+        return f"{clean_name}: Сутрешно шоу &amp; Публицистика"
+    elif 12 <= hour < 14:
+        return f"{clean_name}: Обедни новини &amp; Репортажи"
+    elif 14 <= hour < 17:
+        return f"{clean_name}: Следобеден киноблок &amp; Сериал"
+    elif 17 <= hour < 19:
+        return f"{clean_name}: Следобедно шоу &amp; Програма"
+    elif 19 <= hour < 21:
+        return f"{clean_name}: Централни новини &amp; Актуално"
+    elif 21 <= hour < 23:
+        return f"{clean_name}: Вечерен киноекран &amp; Премиера"
+    elif 23 <= hour or hour < 2:
+        return f"{clean_name}: Късно шоу &amp; Кино блок"
+    else:
+        return f"{clean_name}: Нощна програма &amp; Повторения"
+
+
 def generate_xmltv_epg(channels, epg_programs):
-    """100% Ported XmltvGenerator.kt logic with standard UTC (+0000) timestamps for zero timezone shifts."""
+    """EPG generator with logical time-of-day theme mapping matching local Bulgarian hours."""
     global cached_epg_xml
     sb = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -285,7 +307,7 @@ def generate_xmltv_epg(channels, epg_programs):
 
     current_sec = int(time.time())
 
-    # 1. Channel definitions (100% matched with XmltvGenerator.kt)
+    # 1. Channel definitions
     for ch in channels:
         clean_id = escape_xml(ch["id"])
         clean_name = escape_xml(ch["name"])
@@ -307,21 +329,9 @@ def generate_xmltv_epg(channels, epg_programs):
                 real_progs_by_channel[ch_id] = []
             real_progs_by_channel[ch_id].append(epg)
 
-    time_slot_themes = [
-        "Сутрешен блок &amp; Новини",
-        "Сутрешен филм &amp; Публицистика",
-        "Дневен киноблок &amp; Телесериал",
-        "Обедна информационна емисия",
-        "Следобедно шоу &amp; Телеканал",
-        "Централни новини &amp; Репортажи",
-        "Вечерен киноекран &amp; Премиера",
-        "Късно шоу &amp; Кино блок",
-        "Нощна програма &amp; Повторения"
-    ]
-
     slot_sec = 7200  # 2-hour blocks
 
-    # 2. Programme items using standard UTC formatting (+0000)
+    # 2. Programme items with time-of-day logical theme mapping
     for ch in channels:
         ch_id = str(ch["id"])
         clean_id = escape_xml(ch_id)
@@ -354,12 +364,13 @@ def generate_xmltv_epg(channels, epg_programs):
             if real_progs and i == 0:
                 continue
 
-            slot_index = abs(i) % len(time_slot_themes)
-            theme = time_slot_themes[slot_index]
-            block_title = live_title if i == 0 else f"{clean_name}: {theme}"
-
             start_epoch = (current_sec - (current_sec % slot_sec)) + (i * slot_sec)
             stop_epoch = start_epoch + slot_sec
+
+            local_hour = int(time.strftime("%H", time.localtime(start_epoch)))
+            theme = get_time_of_day_theme(clean_name, local_hour)
+            block_title = live_title if i == 0 else theme
+
             start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(start_epoch))
             stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(stop_epoch))
 
@@ -618,7 +629,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/elemental_proxy":
             target_url_encoded = params.get("url", [None])[0]
             if target_url_encoded:
-                target_url = urllib.parse.unquote(target_url_encoded)
+                target_url = URLDecoder_decode = urllib.parse.unquote(target_url_encoded)
                 res = proxy_chunk_request(target_url, host_header)
                 if res:
                     c_type, b_data = res
@@ -644,7 +655,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.2")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.3")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
