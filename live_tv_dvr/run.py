@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-100% Non-overlapping seamless 1-hour gap-free EPG generator.
+Integrates 100% authentic Bulgarian EPG from https://is.gd/fullepg with GZIP decoding & channel alias mapping.
 """
 
 import os
@@ -11,6 +11,9 @@ import sys
 import time
 import json
 import socket
+import gzip
+import re
+import xml.etree.ElementTree as ET
 import urllib.request
 import urllib.parse
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -40,6 +43,10 @@ PASSWORD = options.get("password", "").strip()
 ELEMENTAL_TOKEN = options.get("elemental_token", "").strip()
 CONFIG_HOST_IP = options.get("host_ip", "").strip()
 PORT = int(options.get("server_port", 8080))
+
+FULLEPG_URL = "https://is.gd/fullepg"
+cached_fullepg_xml = None
+last_fullepg_fetch_time = 0
 
 active_access_token = ""
 cached_channels = []
@@ -180,6 +187,33 @@ def login_elemental(user, pwd):
             raise ValueError(f"Грешка при вход в Elemental.TV (код: {e.code})")
 
 
+def fetch_fullepg_data():
+    global cached_fullepg_xml, last_fullepg_fetch_time
+    now = time.time()
+    if cached_fullepg_xml and (now - last_fullepg_fetch_time) < 21600:
+        return cached_fullepg_xml
+
+    try:
+        req = urllib.request.Request(
+            FULLEPG_URL,
+            headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+            if data[:2] == b'\x1f\x8b':
+                decompressed = gzip.decompress(data).decode('utf-8', errors='ignore')
+            else:
+                decompressed = data.decode('utf-8', errors='ignore')
+
+            cached_fullepg_xml = decompressed
+            last_fullepg_fetch_time = now
+            print(f"[Live TV DVR] ✅ Успешно зареден пълен EPG справочник от {FULLEPG_URL} ({len(decompressed)} байта)")
+            return decompressed
+    except Exception as e:
+        print(f"[Live TV DVR] Warning fetching full EPG from {FULLEPG_URL}: {e}")
+        return None
+
+
 def fetch_elemental_channels():
     global active_access_token, cached_channels, cached_epg_xml, cached_playlist_m3u
     token = active_access_token or ELEMENTAL_TOKEN
@@ -297,22 +331,118 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """100% Non-overlapping 1-hour gap-free EPG generator matching local Bulgarian hours."""
+    """Integrate 100% authentic Bulgarian EPG from https://is.gd/fullepg with fallback generation."""
     global cached_epg_xml
+
+    fullepg_text = fetch_fullepg_data()
+    if fullepg_text:
+        try:
+            root = ET.fromstring(fullepg_text)
+
+            alias_to_fullepg_id = {}
+            for channel_elem in root.findall('channel'):
+                f_id = channel_elem.get('id')
+                for disp in channel_elem.findall('display-name'):
+                    name = disp.text
+                    if name:
+                        norm = re.sub(r'[^a-zA-Z0-9\u0400-\u04FF]', '', name.lower())
+                        alias_to_fullepg_id[norm] = f_id
+
+            elemental_to_fullepg = {}
+            for ch in channels:
+                ch_id = str(ch["id"])
+                ch_name = ch["name"]
+                norm = re.sub(r'[^a-zA-Z0-9\u0400-\u04FF]', '', ch_name.lower())
+
+                matched_id = alias_to_fullepg_id.get(norm)
+                if not matched_id:
+                    clean_norm = norm.replace("hd", "").replace("lq", "").replace("tv", "")
+                    for alias_norm, f_id in alias_to_fullepg_id.items():
+                        alias_clean = alias_norm.replace("hd", "").replace("lq", "").replace("tv", "")
+                        if clean_norm and clean_norm == alias_clean:
+                            matched_id = f_id
+                            break
+
+                if matched_id:
+                    elemental_to_fullepg[ch_id] = matched_id
+
+            fullepg_progs_by_id = {}
+            for prog in root.findall('programme'):
+                f_ch_id = prog.get('channel')
+                if f_ch_id:
+                    if f_ch_id not in fullepg_progs_by_id:
+                        fullepg_progs_by_id[f_ch_id] = []
+                    fullepg_progs_by_id[f_ch_id].append(prog)
+
+            sb = [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                '<!DOCTYPE tv SYSTEM "xmltv.dtd">',
+                '<tv generator-info-name="IPTV Proxy Manager">'
+            ]
+
+            # Output channel definitions
+            for ch in channels:
+                clean_id = escape_xml(ch["id"])
+                clean_name = escape_xml(ch["name"])
+                sb.append(f'  <channel id="{clean_id}">')
+                sb.append(f'    <display-name>{clean_name}</display-name>')
+                if clean_id and clean_id != clean_name:
+                    sb.append(f'    <display-name>{clean_id}</display-name>')
+                if ch.get("logo"):
+                    sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
+                sb.append('  </channel>')
+
+            matched_channel_count = 0
+            for ch in channels:
+                ch_id = str(ch["id"])
+                clean_id = escape_xml(ch_id)
+                f_ch_id = elemental_to_fullepg.get(ch_id)
+
+                if f_ch_id and f_ch_id in fullepg_progs_by_id:
+                    matched_channel_count += 1
+                    for prog in fullepg_progs_by_id[f_ch_id]:
+                        p_start = prog.get('start', '')
+                        p_stop = prog.get('stop', '')
+
+                        title_elem = prog.find('title')
+                        p_title = escape_xml(title_elem.text) if title_elem is not None and title_elem.text else ""
+
+                        desc_elem = prog.find('desc')
+                        p_desc = escape_xml(desc_elem.text) if desc_elem is not None and desc_elem.text else ""
+
+                        cat_elem = prog.find('category')
+                        p_cat = escape_xml(cat_elem.text) if cat_elem is not None and cat_elem.text else ""
+
+                        if p_start and p_stop and p_title:
+                            sb.append(f'  <programme start="{p_start}" stop="{p_stop}" channel="{clean_id}">')
+                            sb.append(f'    <title lang="bg">{p_title}</title>')
+                            if p_desc:
+                                sb.append(f'    <desc lang="bg">{p_desc}</desc>')
+                            if p_cat:
+                                sb.append(f'    <category lang="bg">{p_cat}</category>')
+                            sb.append('  </programme>')
+
+            if matched_channel_count > 0:
+                sb.append('</tv>')
+                cached_epg_xml = "\n".join(sb)
+                print(f"[Live TV DVR] ✅ Успешно вграден автентичен EPG за {matched_channel_count} канала от {FULLEPG_URL}!")
+                return
+        except Exception as e:
+            print(f"[Live TV DVR] Exception parsing full EPG XML: {e}")
+
+    # Fallback to local 1-hour seamless generator if fullepg is unavailable
+    current_sec = int(time.time())
+    top_of_hour = current_sec - (current_sec % 3600)
+
     sb = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<!DOCTYPE tv SYSTEM "xmltv.dtd">',
         '<tv generator-info-name="IPTV Proxy Manager">'
     ]
 
-    current_sec = int(time.time())
-    top_of_hour = current_sec - (current_sec % 3600)  # Exact top of current hour
-
-    # 1. Channel definitions
     for ch in channels:
         clean_id = escape_xml(ch["id"])
         clean_name = escape_xml(ch["name"])
-
         sb.append(f'  <channel id="{clean_id}">')
         sb.append(f'    <display-name>{clean_name}</display-name>')
         if clean_id and clean_id != clean_name:
@@ -321,7 +451,6 @@ def generate_xmltv_epg(channels, epg_programs):
             sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
         sb.append('  </channel>')
 
-    # Map real programs and real time spans by channel_id
     real_progs_by_channel = {}
     real_spans_by_channel = {}
 
@@ -345,14 +474,12 @@ def generate_xmltv_epg(channels, epg_programs):
                 return True
         return False
 
-    # 2. Programme items with 1-hour non-overlapping gap-free resolution
     for ch in channels:
         ch_id = str(ch["id"])
         clean_id = escape_xml(ch_id)
         clean_name = escape_xml(ch["name"])
         real_progs = real_progs_by_channel.get(ch_id, [])
 
-        # 2a. Real EPG programs from API
         for prog in real_progs:
             p_start = prog.get("start", 0)
             p_stop = prog.get("stop", 0)
@@ -371,7 +498,6 @@ def generate_xmltv_epg(channels, epg_programs):
                     sb.append(f'    <category lang="bg">{p_cat}</category>')
                 sb.append('  </programme>')
 
-        # 2b. Guaranteed continuous 7-day past & 3-day future grid using 1-hour non-overlapping blocks
         for h_offset in range(-168, 73):
             b_start = top_of_hour + (h_offset * 3600)
             b_stop = b_start + 3600
@@ -664,7 +790,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.5")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.5.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
