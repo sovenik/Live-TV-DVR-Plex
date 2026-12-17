@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-100% Ported EPG and M3U generator from Android XmltvGenerator.kt.
+100% Ported EPG and M3U generator with standard UTC timezone (+0000) formatting.
 """
 
 import os
@@ -275,7 +275,7 @@ def fetch_elemental_channels():
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """100% Ported XmltvGenerator.kt logic for perfect channel ID matching between M3U and EPG."""
+    """100% Ported XmltvGenerator.kt logic with standard UTC (+0000) timestamps for zero timezone shifts."""
     global cached_epg_xml
     sb = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -321,7 +321,7 @@ def generate_xmltv_epg(channels, epg_programs):
 
     slot_sec = 7200  # 2-hour blocks
 
-    # 2. Programme items matching XmltvGenerator.kt 100%
+    # 2. Programme items using standard UTC formatting (+0000)
     for ch in channels:
         ch_id = str(ch["id"])
         clean_id = escape_xml(ch_id)
@@ -644,7 +644,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.1")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.2")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
