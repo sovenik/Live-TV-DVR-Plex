@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-100% Ported EPG generator with time-of-day logical theme mapping.
+100% Ported EPG generator with seamless gap-free block coverage.
 """
 
 import os
@@ -297,7 +297,7 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """EPG generator with logical time-of-day theme mapping matching local Bulgarian hours."""
+    """EPG generator with seamless gap-free block coverage matching local Bulgarian hours."""
     global cached_epg_xml
     sb = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -322,16 +322,31 @@ def generate_xmltv_epg(channels, epg_programs):
 
     # Map real programs by channel_id
     real_progs_by_channel = {}
+    real_spans_by_channel = {}
+
     for epg in epg_programs:
         ch_id = str(epg.get("channel_id", ""))
-        if ch_id:
+        p_start = epg.get("start", 0)
+        p_stop = epg.get("stop", 0)
+        p_title = epg.get("title", "")
+
+        if ch_id and p_title and p_start > 0 and p_stop > 0:
             if ch_id not in real_progs_by_channel:
                 real_progs_by_channel[ch_id] = []
+                real_spans_by_channel[ch_id] = []
             real_progs_by_channel[ch_id].append(epg)
+            real_spans_by_channel[ch_id].append((p_start, p_stop))
 
     slot_sec = 7200  # 2-hour blocks
 
-    # 2. Programme items with time-of-day logical theme mapping
+    def has_exact_real_coverage(channel_id, b_start, b_stop):
+        spans = real_spans_by_channel.get(channel_id, [])
+        for r_start, r_stop in spans:
+            if r_start <= b_start and r_stop >= b_stop:
+                return True
+        return False
+
+    # 2. Programme items
     for ch in channels:
         ch_id = str(ch["id"])
         clean_id = escape_xml(ch_id)
@@ -361,15 +376,15 @@ def generate_xmltv_epg(channels, epg_programs):
         live_title = f"{clean_name} - На живо"
 
         for i in range(-84, 25):
-            if real_progs and i == 0:
-                continue
-
             start_epoch = (current_sec - (current_sec % slot_sec)) + (i * slot_sec)
             stop_epoch = start_epoch + slot_sec
 
+            if has_exact_real_coverage(ch_id, start_epoch, stop_epoch):
+                continue
+
             local_hour = int(time.strftime("%H", time.localtime(start_epoch)))
             theme = get_time_of_day_theme(clean_name, local_hour)
-            block_title = live_title if i == 0 else theme
+            block_title = live_title if (i == 0 and not real_progs) else theme
 
             start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(start_epoch))
             stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(stop_epoch))
@@ -629,7 +644,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/elemental_proxy":
             target_url_encoded = params.get("url", [None])[0]
             if target_url_encoded:
-                target_url = URLDecoder_decode = urllib.parse.unquote(target_url_encoded)
+                target_url = urllib.parse.unquote(target_url_encoded)
                 res = proxy_chunk_request(target_url, host_header)
                 if res:
                     c_type, b_data = res
@@ -655,7 +670,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.3")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.4")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
