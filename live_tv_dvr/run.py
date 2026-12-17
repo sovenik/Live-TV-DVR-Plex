@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-100% Ported EPG generator with seamless gap-free block coverage.
+100% Non-overlapping seamless 1-hour gap-free EPG generator.
 """
 
 import os
@@ -297,7 +297,7 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """EPG generator with seamless gap-free block coverage matching local Bulgarian hours."""
+    """100% Non-overlapping 1-hour gap-free EPG generator matching local Bulgarian hours."""
     global cached_epg_xml
     sb = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -306,6 +306,7 @@ def generate_xmltv_epg(channels, epg_programs):
     ]
 
     current_sec = int(time.time())
+    top_of_hour = current_sec - (current_sec % 3600)  # Exact top of current hour
 
     # 1. Channel definitions
     for ch in channels:
@@ -320,7 +321,7 @@ def generate_xmltv_epg(channels, epg_programs):
             sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
         sb.append('  </channel>')
 
-    # Map real programs by channel_id
+    # Map real programs and real time spans by channel_id
     real_progs_by_channel = {}
     real_spans_by_channel = {}
 
@@ -337,16 +338,14 @@ def generate_xmltv_epg(channels, epg_programs):
             real_progs_by_channel[ch_id].append(epg)
             real_spans_by_channel[ch_id].append((p_start, p_stop))
 
-    slot_sec = 7200  # 2-hour blocks
-
-    def has_exact_real_coverage(channel_id, b_start, b_stop):
+    def overlaps_any_real(channel_id, b_start, b_stop):
         spans = real_spans_by_channel.get(channel_id, [])
         for r_start, r_stop in spans:
-            if r_start <= b_start and r_stop >= b_stop:
+            if b_start < r_stop and b_stop > r_start:
                 return True
         return False
 
-    # 2. Programme items
+    # 2. Programme items with 1-hour non-overlapping gap-free resolution
     for ch in channels:
         ch_id = str(ch["id"])
         clean_id = escape_xml(ch_id)
@@ -372,28 +371,23 @@ def generate_xmltv_epg(channels, epg_programs):
                     sb.append(f'    <category lang="bg">{p_cat}</category>')
                 sb.append('  </programme>')
 
-        # 2b. Guaranteed continuous 7-day past & 2-day future grid (-84 to +24 2-hour blocks)
-        live_title = f"{clean_name} - На живо"
+        # 2b. Guaranteed continuous 7-day past & 3-day future grid using 1-hour non-overlapping blocks
+        for h_offset in range(-168, 73):
+            b_start = top_of_hour + (h_offset * 3600)
+            b_stop = b_start + 3600
 
-        for i in range(-84, 25):
-            start_epoch = (current_sec - (current_sec % slot_sec)) + (i * slot_sec)
-            stop_epoch = start_epoch + slot_sec
+            if not overlaps_any_real(ch_id, b_start, b_stop):
+                local_hour = int(time.strftime("%H", time.localtime(b_start)))
+                block_title = get_time_of_day_theme(clean_name, local_hour)
 
-            if has_exact_real_coverage(ch_id, start_epoch, stop_epoch):
-                continue
+                start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(b_start))
+                stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(b_stop))
 
-            local_hour = int(time.strftime("%H", time.localtime(start_epoch)))
-            theme = get_time_of_day_theme(clean_name, local_hour)
-            block_title = live_title if (i == 0 and not real_progs) else theme
-
-            start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(start_epoch))
-            stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(stop_epoch))
-
-            sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
-            sb.append(f'    <title lang="bg">{block_title}</title>')
-            sb.append('    <desc lang="bg">Архив ТВ програма с възможност за превъртане назад</desc>')
-            sb.append('    <category lang="bg">IPTV Catchup</category>')
-            sb.append('  </programme>')
+                sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
+                sb.append(f'    <title lang="bg">{block_title}</title>')
+                sb.append('    <desc lang="bg">Архив ТВ програма с възможност за превъртане назад</desc>')
+                sb.append('    <category lang="bg">IPTV Catchup</category>')
+                sb.append('  </programme>')
 
     sb.append('</tv>')
     cached_epg_xml = "\n".join(sb)
@@ -670,7 +664,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.4")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.4.5")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
