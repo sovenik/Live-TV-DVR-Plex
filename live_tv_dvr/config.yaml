@@ -1,10 +1,12 @@
 name: "Live TV DVR Plex"
 description: "Local M3U8 & XMLTV EPG Server for Elemental.TV & Bulsatcom for Home Assistant, Plex DVR & TiviMate"
-version: "1.5.1"
+version: "1.5.2"
 slug: "live_tv_dvr_plex"
 init: false
 hostnetwork: true
 hassio_api: true
+ingress: true
+ingress_port: 8080
 panel_icon: "mdi:television-play"
 panel_title: "Live TV DVR"
 arch:
