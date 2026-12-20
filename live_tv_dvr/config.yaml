@@ -1,6 +1,6 @@
 name: "Live TV DVR Plex"
 description: "Local M3U8 & XMLTV EPG Server for Elemental.TV & Bulsatcom for Home Assistant, Plex DVR & TiviMate"
-version: "1.6.3"
+version: "1.7.0"
 slug: "live_tv_dvr_plex"
 init: false
 hostnetwork: true
@@ -25,6 +25,7 @@ options:
   password: ""
   elemental_token: ""
   parental_pin: "0000"
+  outbound_proxy: ""
   host_ip: ""
   server_port: 8080
 schema:
@@ -33,5 +34,6 @@ schema:
   password: "password?"
   elemental_token: "str?"
   parental_pin: "str?"
+  outbound_proxy: "str?"
   host_ip: "str?"
   server_port: "int?"

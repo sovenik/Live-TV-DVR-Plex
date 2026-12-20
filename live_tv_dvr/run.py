@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and multi-payload robust login engine v1.6.3.
+100% unlocked Adult XXX channels, and isolated Outbound Proxy support v1.7.0.
 """
 
 import os
@@ -28,6 +28,7 @@ options = {
     "password": "",
     "elemental_token": "",
     "parental_pin": "0000",
+    "outbound_proxy": "",
     "host_ip": "",
     "server_port": 8080
 }
@@ -44,6 +45,7 @@ USERNAME = options.get("username", "").strip()
 PASSWORD = options.get("password", "").strip()
 ELEMENTAL_TOKEN = options.get("elemental_token", "").strip()
 PARENTAL_PIN = options.get("parental_pin", "0000").strip()
+OUTBOUND_PROXY = options.get("outbound_proxy", "").strip()
 CONFIG_HOST_IP = options.get("host_ip", "").strip()
 PORT = int(options.get("server_port", 8080))
 
@@ -69,7 +71,15 @@ class PreservingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-http_opener = urllib.request.build_opener(PreservingRedirectHandler)
+proxy_handler = urllib.request.ProxyHandler({})
+if OUTBOUND_PROXY:
+    proxy_handler = urllib.request.ProxyHandler({
+        "http": OUTBOUND_PROXY,
+        "https": OUTBOUND_PROXY
+    })
+    print(f"[Live TV DVR] 🛡️ Активирано изходящо прокси за Elemental.TV: {OUTBOUND_PROXY}")
+
+http_opener = urllib.request.build_opener(PreservingRedirectHandler, proxy_handler)
 
 
 def sanitize_header(val):
@@ -175,7 +185,6 @@ def login_elemental(user, pwd):
 
     url = "https://play.elemental.tv/v1/users/login"
 
-    # Multi-payload login variants to handle all Elemental.TV API variants
     payloads = [
         {"email": user, "password": pwd, "grant_type": "password", "rememberme": 1},
         {"email": user, "username": user, "password": pwd, "grant_type": "password", "rememberme": 1},
@@ -815,10 +824,12 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.6.3")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.7.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
+    if OUTBOUND_PROXY:
+        print(f"   🛡️ Изходящо Прокси: {OUTBOUND_PROXY}")
     print("==========================================================")
 
     if not USERNAME and not PASSWORD and not ELEMENTAL_TOKEN:
