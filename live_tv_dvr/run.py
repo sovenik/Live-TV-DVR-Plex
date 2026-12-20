@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and absolute UTC normalized Bulgarian EPG timestamps.
+100% unlocked Adult XXX channels, and clean standard account login payload.
 """
 
 import os
@@ -174,17 +174,12 @@ def login_elemental(user, pwd):
         raise ValueError("Моля въведете имейл и парола в таб Configuration на добавката в Home Assistant!")
 
     url = "https://play.elemental.tv/v1/users/login"
-    payload_dict = {
+    payload = json.dumps({
         "email": user,
         "grant_type": "client_credentials",
         "password": pwd,
         "rememberme": 1
-    }
-    if PARENTAL_PIN:
-        payload_dict["pin"] = PARENTAL_PIN
-        payload_dict["parental_control_pin"] = PARENTAL_PIN
-
-    payload = json.dumps(payload_dict).encode("utf-8")
+    }).encode("utf-8")
 
     req = urllib.request.Request(
         url, data=payload,
@@ -815,7 +810,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.6.1")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.6.2")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
