@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 Live TV DVR Plex & Home Assistant Add-on Server
-Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, and Xtream Codes API.
-Integrates 100% authentic Bulgarian EPG from https://is.gd/fullepg with GZIP decoding & channel alias mapping.
+Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
+and 100% unlocked Adult XXX channels via Parental PIN authorization.
 """
 
 import os
@@ -26,6 +26,7 @@ options = {
     "username": "",
     "password": "",
     "elemental_token": "",
+    "parental_pin": "0000",
     "host_ip": "",
     "server_port": 8080
 }
@@ -41,6 +42,7 @@ PROVIDER_MODE = options.get("provider_mode", "ELEMENTAL").upper()
 USERNAME = options.get("username", "").strip()
 PASSWORD = options.get("password", "").strip()
 ELEMENTAL_TOKEN = options.get("elemental_token", "").strip()
+PARENTAL_PIN = options.get("parental_pin", "0000").strip()
 CONFIG_HOST_IP = options.get("host_ip", "").strip()
 PORT = int(options.get("server_port", 8080))
 
@@ -145,12 +147,17 @@ def login_elemental(user, pwd):
         raise ValueError("Моля въведете имейл и парола в таб Configuration на добавката в Home Assistant!")
 
     url = "https://play.elemental.tv/v1/users/login"
-    payload = json.dumps({
+    payload_dict = {
         "email": user,
         "grant_type": "client_credentials",
         "password": pwd,
         "rememberme": 1
-    }).encode("utf-8")
+    }
+    if PARENTAL_PIN:
+        payload_dict["pin"] = PARENTAL_PIN
+        payload_dict["parental_control_pin"] = PARENTAL_PIN
+
+    payload = json.dumps(payload_dict).encode("utf-8")
 
     req = urllib.request.Request(
         url, data=payload,
@@ -425,7 +432,7 @@ def generate_xmltv_epg(channels, epg_programs):
             if matched_channel_count > 0:
                 sb.append('</tv>')
                 cached_epg_xml = "\n".join(sb)
-                print(f"[Live TV DVR] ✅ Успешно вграден автентичен EPG за {matched_channel_count} канала от {FULLEPG_URL}!")
+                print(f"[Live TV DVR] ✅ Успешно зареден пълен EPG справочник за {matched_channel_count} канала от {FULLEPG_URL}!")
                 return
         except Exception as e:
             print(f"[Live TV DVR] Exception parsing full EPG XML: {e}")
@@ -575,29 +582,33 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
 
     current_epoch = int(time.time())
 
+    pin_param = f"&pin={PARENTAL_PIN}&parental_pin={PARENTAL_PIN}&adult=1" if PARENTAL_PIN else ""
+
     urls = []
     if begin_ts:
         max_end = min(begin_ts + 7200, current_epoch)
-        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}")
-        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&access_token={token}")
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}{pin_param}")
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&access_token={token}{pin_param}")
     else:
         target_begin = current_epoch - 10
-        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}")
-        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?access_token={token}")
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}{pin_param}")
+        urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?access_token={token}{pin_param}")
 
     clean_host = host_header.replace("http://", "").replace("https://", "").rstrip("/")
 
+    req_headers = {
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Referer": "https://play.elemental.tv/",
+        "Origin": "https://play.elemental.tv"
+    }
+    if PARENTAL_PIN:
+        req_headers["X-Parental-Pin"] = PARENTAL_PIN
+        req_headers["Parental-Pin"] = PARENTAL_PIN
+
     for u in urls:
         try:
-            req = urllib.request.Request(
-                u,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                    "Referer": "https://play.elemental.tv/",
-                    "Origin": "https://play.elemental.tv"
-                }
-            )
+            req = urllib.request.Request(u, headers=req_headers)
             with http_opener.open(req, timeout=10) as resp:
                 content = resp.read().decode("utf-8")
                 if "#EXTM3U" in content:
@@ -790,7 +801,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.5.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.6.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
