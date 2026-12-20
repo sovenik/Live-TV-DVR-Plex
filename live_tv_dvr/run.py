@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-and 100% unlocked Adult XXX channels via Parental PIN authorization.
+100% unlocked Adult XXX channels, and absolute UTC normalized Bulgarian EPG timestamps.
 """
 
 import os
@@ -13,6 +13,7 @@ import json
 import socket
 import gzip
 import re
+import datetime
 import xml.etree.ElementTree as ET
 import urllib.request
 import urllib.parse
@@ -86,6 +87,32 @@ def escape_xml(text):
             .replace(">", "&gt;")
             .replace('"', "&quot;")
             .replace("'", "&apos;"))
+
+
+def normalize_xmltv_timestamp(ts_str):
+    """Convert any XMLTV timestamp string (e.g. '20261217055500 +0200') to standard UTC format 'YYYYMMDDHHMMSS +0000'."""
+    if not ts_str or len(ts_str) < 14:
+        return ts_str
+    try:
+        clean_ts = ts_str.strip()
+        parts = clean_ts.split()
+        time_part = parts[0]
+        offset_part = parts[1] if len(parts) > 1 else "+0000"
+
+        dt = datetime.datetime.strptime(time_part[:14], "%Y%m%d%H%M%S")
+
+        if offset_part.startswith("+") or offset_part.startswith("-"):
+            sign = 1 if offset_part[0] == "+" else -1
+            off_hours = int(offset_part[1:3]) if len(offset_part) >= 3 else 0
+            off_mins = int(offset_part[3:5]) if len(offset_part) >= 5 else 0
+            total_offset_seconds = sign * (off_hours * 3600 + off_mins * 60)
+
+            utc_dt = dt - datetime.timedelta(seconds=total_offset_seconds)
+            return utc_dt.strftime("%Y%m%d%H%M00 +0000")
+
+        return dt.strftime("%Y%m%d%H%M00 +0000")
+    except Exception:
+        return ts_str
 
 
 def get_local_ip():
@@ -338,10 +365,33 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Integrate 100% authentic Bulgarian EPG from https://is.gd/fullepg with fallback generation."""
+    """Integrate 100% authentic Bulgarian EPG from https://is.gd/fullepg with absolute UTC timestamps and gapless fallback."""
     global cached_epg_xml
 
+    current_sec = int(time.time())
+    top_of_hour = current_sec - (current_sec % 3600)
+
     fullepg_text = fetch_fullepg_data()
+    fullepg_success = False
+
+    sb = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE tv SYSTEM "xmltv.dtd">',
+        '<tv generator-info-name="IPTV Proxy Manager">'
+    ]
+
+    # Output channel definitions
+    for ch in channels:
+        clean_id = escape_xml(ch["id"])
+        clean_name = escape_xml(ch["name"])
+        sb.append(f'  <channel id="{clean_id}">')
+        sb.append(f'    <display-name>{clean_name}</display-name>')
+        if clean_id and clean_id != clean_name:
+            sb.append(f'    <display-name>{clean_id}</display-name>')
+        if ch.get("logo"):
+            sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
+        sb.append('  </channel>')
+
     if fullepg_text:
         try:
             root = ET.fromstring(fullepg_text)
@@ -381,24 +431,6 @@ def generate_xmltv_epg(channels, epg_programs):
                         fullepg_progs_by_id[f_ch_id] = []
                     fullepg_progs_by_id[f_ch_id].append(prog)
 
-            sb = [
-                '<?xml version="1.0" encoding="UTF-8"?>',
-                '<!DOCTYPE tv SYSTEM "xmltv.dtd">',
-                '<tv generator-info-name="IPTV Proxy Manager">'
-            ]
-
-            # Output channel definitions
-            for ch in channels:
-                clean_id = escape_xml(ch["id"])
-                clean_name = escape_xml(ch["name"])
-                sb.append(f'  <channel id="{clean_id}">')
-                sb.append(f'    <display-name>{clean_name}</display-name>')
-                if clean_id and clean_id != clean_name:
-                    sb.append(f'    <display-name>{clean_id}</display-name>')
-                if ch.get("logo"):
-                    sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
-                sb.append('  </channel>')
-
             matched_channel_count = 0
             for ch in channels:
                 ch_id = str(ch["id"])
@@ -408,8 +440,11 @@ def generate_xmltv_epg(channels, epg_programs):
                 if f_ch_id and f_ch_id in fullepg_progs_by_id:
                     matched_channel_count += 1
                     for prog in fullepg_progs_by_id[f_ch_id]:
-                        p_start = prog.get('start', '')
-                        p_stop = prog.get('stop', '')
+                        raw_start = prog.get('start', '')
+                        raw_stop = prog.get('stop', '')
+
+                        p_start = normalize_xmltv_timestamp(raw_start)
+                        p_stop = normalize_xmltv_timestamp(raw_stop)
 
                         title_elem = prog.find('title')
                         p_title = escape_xml(title_elem.text) if title_elem is not None and title_elem.text else ""
@@ -430,34 +465,12 @@ def generate_xmltv_epg(channels, epg_programs):
                             sb.append('  </programme>')
 
             if matched_channel_count > 0:
-                sb.append('</tv>')
-                cached_epg_xml = "\n".join(sb)
-                print(f"[Live TV DVR] ✅ Успешно зареден пълен EPG справочник за {matched_channel_count} канала от {FULLEPG_URL}!")
-                return
+                fullepg_success = True
+                print(f"[Live TV DVR] ✅ Успешно вграден автентичен UTC EPG за {matched_channel_count} канала от {FULLEPG_URL}!")
         except Exception as e:
             print(f"[Live TV DVR] Exception parsing full EPG XML: {e}")
 
-    # Fallback to local 1-hour seamless generator if fullepg is unavailable
-    current_sec = int(time.time())
-    top_of_hour = current_sec - (current_sec % 3600)
-
-    sb = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<!DOCTYPE tv SYSTEM "xmltv.dtd">',
-        '<tv generator-info-name="IPTV Proxy Manager">'
-    ]
-
-    for ch in channels:
-        clean_id = escape_xml(ch["id"])
-        clean_name = escape_xml(ch["name"])
-        sb.append(f'  <channel id="{clean_id}">')
-        sb.append(f'    <display-name>{clean_name}</display-name>')
-        if clean_id and clean_id != clean_name:
-            sb.append(f'    <display-name>{clean_id}</display-name>')
-        if ch.get("logo"):
-            sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
-        sb.append('  </channel>')
-
+    # Fallback gap-free EPG generation for any unmapped channels or if full EPG is offline
     real_progs_by_channel = {}
     real_spans_by_channel = {}
 
@@ -487,40 +500,41 @@ def generate_xmltv_epg(channels, epg_programs):
         clean_name = escape_xml(ch["name"])
         real_progs = real_progs_by_channel.get(ch_id, [])
 
-        for prog in real_progs:
-            p_start = prog.get("start", 0)
-            p_stop = prog.get("stop", 0)
-            p_title = escape_xml(prog.get("title", ""))
-            p_desc = escape_xml(prog.get("desc", ""))
-            p_cat = escape_xml(prog.get("category", ""))
+        if not fullepg_success or ch_id not in real_progs_by_channel:
+            for prog in real_progs:
+                p_start = prog.get("start", 0)
+                p_stop = prog.get("stop", 0)
+                p_title = escape_xml(prog.get("title", ""))
+                p_desc = escape_xml(prog.get("desc", ""))
+                p_cat = escape_xml(prog.get("category", ""))
 
-            if p_title and p_start > 0 and p_stop > 0:
-                start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_start))
-                stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_stop))
-                sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
-                sb.append(f'    <title lang="bg">{p_title}</title>')
-                if p_desc:
-                    sb.append(f'    <desc lang="bg">{p_desc}</desc>')
-                if p_cat:
-                    sb.append(f'    <category lang="bg">{p_cat}</category>')
-                sb.append('  </programme>')
+                if p_title and p_start > 0 and p_stop > 0:
+                    start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_start))
+                    stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_stop))
+                    sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
+                    sb.append(f'    <title lang="bg">{p_title}</title>')
+                    if p_desc:
+                        sb.append(f'    <desc lang="bg">{p_desc}</desc>')
+                    if p_cat:
+                        sb.append(f'    <category lang="bg">{p_cat}</category>')
+                    sb.append('  </programme>')
 
-        for h_offset in range(-168, 73):
-            b_start = top_of_hour + (h_offset * 3600)
-            b_stop = b_start + 3600
+            for h_offset in range(-168, 73):
+                b_start = top_of_hour + (h_offset * 3600)
+                b_stop = b_start + 3600
 
-            if not overlaps_any_real(ch_id, b_start, b_stop):
-                local_hour = int(time.strftime("%H", time.localtime(b_start)))
-                block_title = get_time_of_day_theme(clean_name, local_hour)
+                if not overlaps_any_real(ch_id, b_start, b_stop):
+                    local_hour = int(time.strftime("%H", time.localtime(b_start)))
+                    block_title = get_time_of_day_theme(clean_name, local_hour)
 
-                start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(b_start))
-                stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(b_stop))
+                    start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(b_start))
+                    stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(b_stop))
 
-                sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
-                sb.append(f'    <title lang="bg">{block_title}</title>')
-                sb.append('    <desc lang="bg">Архив ТВ програма с възможност за превъртане назад</desc>')
-                sb.append('    <category lang="bg">IPTV Catchup</category>')
-                sb.append('  </programme>')
+                    sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
+                    sb.append(f'    <title lang="bg">{block_title}</title>')
+                    sb.append('    <desc lang="bg">Архив ТВ програма с възможност за превъртане назад</desc>')
+                    sb.append('    <category lang="bg">IPTV Catchup</category>')
+                    sb.append('  </programme>')
 
     sb.append('</tv>')
     cached_epg_xml = "\n".join(sb)
@@ -801,7 +815,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.6.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.6.1")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
