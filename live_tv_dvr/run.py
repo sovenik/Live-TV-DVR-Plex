@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and 100% gapless EPG generator with inter-program gap filling v2.0.0.
+100% unlocked Adult XXX channels, and program duration sanitizer v2.0.1.
 """
 
 import os
@@ -492,7 +492,7 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Integrate 100% authentic Bulgarian EPG with exact gap-filling between authentic programmes."""
+    """Integrate 100% authentic Bulgarian EPG from https://is.gd/fullepg with duration sanitizer and gap-filling."""
     global cached_epg_xml
 
     current_sec = int(time.time())
@@ -601,6 +601,12 @@ def generate_xmltv_epg(channels, epg_programs):
                             try:
                                 epoch_start = int(datetime.datetime.strptime(p_start_str[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc).timestamp())
                                 epoch_stop = int(datetime.datetime.strptime(p_stop_str[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc).timestamp())
+
+                                # Sanitize duration: clamp any invalid scraper entry > 6 hours (21600s) down to 2 hours (7200s)
+                                if epoch_stop > epoch_start and (epoch_stop - epoch_start) > 21600:
+                                    epoch_stop = epoch_start + 7200
+                                    p_stop_str = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(epoch_stop))
+
                                 ch_progs.append({
                                     "start_str": p_start_str,
                                     "stop_str": p_stop_str,
@@ -999,7 +1005,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v2.0.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v2.0.1")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
