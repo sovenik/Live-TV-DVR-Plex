@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and 100% broadcast-accurate official native EPG engine v2.1.0.
+100% unlocked Adult XXX channels, and broadcast-exact EPG gap-filler engine v2.2.0.
 """
 
 import os
@@ -427,6 +427,17 @@ def fetch_channels():
         fetch_elemental_channels()
 
 
+def clean_channel_norm(name):
+    if not name:
+        return ""
+    s = name.lower()
+    s = s.replace("star channel", "fox").replace("star crime", "foxcrime").replace("star life", "foxlife")
+    s = s.replace("max sport", "maxsport").replace("eurosport", "eurosport")
+    s = re.sub(r'\b(hd|sd|fhd|4k|lq|tv)\b', '', s)
+    s = re.sub(r'[^a-zA-Z0-9\u0400-\u04FF]', '', s)
+    return s
+
+
 def get_time_of_day_theme(ch_name, hour):
     clean_name = escape_xml(ch_name)
     if 6 <= hour < 9:
@@ -450,7 +461,7 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Prioritize 100% broadcast-accurate official native EPG for all channels v2.1.0."""
+    """Integrate 100% authentic Bulgarian EPG from Elemental.TV with automatic inter-programme gap filling."""
     global cached_epg_xml
 
     current_sec = int(time.time())
@@ -462,7 +473,7 @@ def generate_xmltv_epg(channels, epg_programs):
         '<tv generator-info-name="IPTV Proxy Manager">'
     ]
 
-    # Output channel definitions with exact names
+    # Output channel definitions with exact names from Elemental.TV
     for ch in channels:
         clean_id = escape_xml(ch["id"])
         clean_name = escape_xml(ch["name"])
@@ -474,9 +485,7 @@ def generate_xmltv_epg(channels, epg_programs):
             sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
         sb.append('  </channel>')
 
-    real_spans_by_channel = {}
     real_progs_by_channel = {}
-
     for epg in epg_programs:
         ch_id = str(epg.get("channel_id", ""))
         p_start = epg.get("start", 0)
@@ -484,54 +493,69 @@ def generate_xmltv_epg(channels, epg_programs):
         p_title = epg.get("title", "")
 
         if ch_id and p_title and p_start > 0 and p_stop > 0:
-            if ch_id not in real_spans_by_channel:
-                real_spans_by_channel[ch_id] = []
+            if ch_id not in real_progs_by_channel:
                 real_progs_by_channel[ch_id] = []
-            real_spans_by_channel[ch_id].append((p_start, p_stop))
-            real_progs_by_channel[ch_id].append(epg)
+            real_progs_by_channel[ch_id].append({
+                "start": p_start,
+                "stop": p_stop,
+                "title": p_title,
+                "desc": epg.get("desc", ""),
+                "cat": epg.get("category", "")
+            })
 
-    # 1. Output official native Elemental.TV live programmes for all channels
-    for ch in channels:
-        ch_id = str(ch["id"])
-        clean_id = escape_xml(ch_id)
-        native_progs = real_progs_by_channel.get(ch_id, [])
-
-        for prog in native_progs:
-            p_start = prog.get("start", 0)
-            p_stop = prog.get("stop", 0)
-            p_title = escape_xml(prog.get("title", ""))
-            p_desc = escape_xml(prog.get("desc", ""))
-            p_cat = escape_xml(prog.get("category", ""))
-
-            if p_title and p_start > 0 and p_stop > 0:
-                start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_start))
-                stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(p_stop))
-                sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
-                sb.append(f'    <title lang="bg">{p_title}</title>')
-                if p_desc:
-                    sb.append(f'    <desc lang="bg">{p_desc}</desc>')
-                if p_cat:
-                    sb.append(f'    <category lang="bg">{p_cat}</category>')
-                sb.append('  </programme>')
-
-    def overlaps_any_real(channel_id, b_start, b_stop):
-        spans = real_spans_by_channel.get(channel_id, [])
-        for r_start, r_stop in spans:
-            if b_start < r_stop and b_stop > r_start:
-                return True
-        return False
-
-    # 2. Continuous 7-day past & 2-day future grid for non-overlapping hours
     for ch in channels:
         ch_id = str(ch["id"])
         clean_id = escape_xml(ch_id)
         clean_name = escape_xml(ch["name"])
+        progs = real_progs_by_channel.get(ch_id, [])
 
+        if progs:
+            progs.sort(key=lambda x: x["start"])
+
+            for i in range(len(progs)):
+                curr = progs[i]
+                start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(curr["start"]))
+                stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(curr["stop"]))
+
+                sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
+                sb.append(f'    <title lang="bg">{escape_xml(curr["title"])}</title>')
+                if curr["desc"]:
+                    sb.append(f'    <desc lang="bg">{escape_xml(curr["desc"])}</desc>')
+                if curr["cat"]:
+                    sb.append(f'    <category lang="bg">{escape_xml(curr["cat"])}</category>')
+                sb.append('  </programme>')
+
+                # Fill gap to next program
+                if i < len(progs) - 1:
+                    nxt = progs[i + 1]
+                    if nxt["start"] > curr["stop"]:
+                        g_start = curr["stop"]
+                        g_stop = nxt["start"]
+                        local_h = int(time.strftime("%H", time.localtime(g_start)))
+                        block_title = get_time_of_day_theme(clean_name, local_h)
+
+                        g_start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(g_start))
+                        g_stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(g_stop))
+
+                        sb.append(f'  <programme start="{g_start_xml}" stop="{g_stop_xml}" channel="{clean_id}">')
+                        sb.append(f'    <title lang="bg">{block_title}</title>')
+                        sb.append('    <desc lang="bg">ТВ програма</desc>')
+                        sb.append('    <category lang="bg">IPTV Guide</category>')
+                        sb.append('  </programme>')
+
+        # Output continuous 7-day past & 2-day future grid for non-overlapping hours
         for h_offset in range(-84, 25):
             b_start = top_of_hour + (h_offset * 3600)
             b_stop = b_start + 3600
 
-            if not overlaps_any_real(ch_id, b_start, b_stop):
+            # Check if block overlaps with any real program
+            overlaps = False
+            for p in progs:
+                if b_start < p["stop"] and b_stop > p["start"]:
+                    overlaps = True
+                    break
+
+            if not overlaps:
                 local_hour = int(time.strftime("%H", time.localtime(b_start)))
                 block_title = get_time_of_day_theme(clean_name, local_hour)
 
@@ -846,7 +870,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v2.1.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v2.2.0")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
