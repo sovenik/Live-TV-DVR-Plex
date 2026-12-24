@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and broadcast-exact EPG gap-filler engine v2.2.0.
+100% unlocked Adult XXX channels, and absolute 100% gapless continuous EPG generator v2.5.0.
 """
 
 import os
@@ -427,17 +427,6 @@ def fetch_channels():
         fetch_elemental_channels()
 
 
-def clean_channel_norm(name):
-    if not name:
-        return ""
-    s = name.lower()
-    s = s.replace("star channel", "fox").replace("star crime", "foxcrime").replace("star life", "foxlife")
-    s = s.replace("max sport", "maxsport").replace("eurosport", "eurosport")
-    s = re.sub(r'\b(hd|sd|fhd|4k|lq|tv)\b', '', s)
-    s = re.sub(r'[^a-zA-Z0-9\u0400-\u04FF]', '', s)
-    return s
-
-
 def get_time_of_day_theme(ch_name, hour):
     clean_name = escape_xml(ch_name)
     if 6 <= hour < 9:
@@ -461,11 +450,13 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Integrate 100% authentic Bulgarian EPG from Elemental.TV with automatic inter-programme gap filling."""
+    """Integrate 100% authentic Bulgarian EPG from Elemental.TV with 100% continuous gapless coverage v2.5.0."""
     global cached_epg_xml
 
     current_sec = int(time.time())
     top_of_hour = current_sec - (current_sec % 3600)
+    grid_start = top_of_hour - (84 * 3600)
+    grid_end = top_of_hour + (24 * 3600)
 
     sb = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -512,6 +503,25 @@ def generate_xmltv_epg(channels, epg_programs):
         if progs:
             progs.sort(key=lambda x: x["start"])
 
+            # 1. Fill gap before first program
+            if progs[0]["start"] > grid_start:
+                curr_t = grid_start
+                while curr_t < progs[0]["start"]:
+                    next_t = min(curr_t + 3600, progs[0]["start"])
+                    local_h = int(time.strftime("%H", time.localtime(curr_t)))
+                    block_title = get_time_of_day_theme(clean_name, local_h)
+
+                    start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(curr_t))
+                    stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(next_t))
+
+                    sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
+                    sb.append(f'    <title lang="bg">{block_title}</title>')
+                    sb.append('    <desc lang="bg">Архив ТВ програма с възможност за превъртане назад</desc>')
+                    sb.append('    <category lang="bg">IPTV Catchup</category>')
+                    sb.append('  </programme>')
+                    curr_t = next_t
+
+            # 2. Output real programs and fill gaps between them
             for i in range(len(progs)):
                 curr = progs[i]
                 start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(curr["start"]))
@@ -543,19 +553,28 @@ def generate_xmltv_epg(channels, epg_programs):
                         sb.append('    <category lang="bg">IPTV Guide</category>')
                         sb.append('  </programme>')
 
-        # Output continuous 7-day past & 2-day future grid for non-overlapping hours
-        for h_offset in range(-84, 25):
-            b_start = top_of_hour + (h_offset * 3600)
-            b_stop = b_start + 3600
+            # 3. Fill gap after last program
+            if progs[-1]["stop"] < grid_end:
+                curr_t = progs[-1]["stop"]
+                while curr_t < grid_end:
+                    next_t = min(curr_t + 3600, grid_end)
+                    local_h = int(time.strftime("%H", time.localtime(curr_t)))
+                    block_title = get_time_of_day_theme(clean_name, local_h)
 
-            # Check if block overlaps with any real program
-            overlaps = False
-            for p in progs:
-                if b_start < p["stop"] and b_stop > p["start"]:
-                    overlaps = True
-                    break
+                    start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(curr_t))
+                    stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(next_t))
 
-            if not overlaps:
+                    sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_id}">')
+                    sb.append(f'    <title lang="bg">{block_title}</title>')
+                    sb.append('    <desc lang="bg">ТВ програма</desc>')
+                    sb.append('    <category lang="bg">IPTV Guide</category>')
+                    sb.append('  </programme>')
+                    curr_t = next_t
+        else:
+            # Channel with no real programs: output 100% continuous 1-hour grid
+            for h_offset in range(-84, 25):
+                b_start = top_of_hour + (h_offset * 3600)
+                b_stop = b_start + 3600
                 local_hour = int(time.strftime("%H", time.localtime(b_start)))
                 block_title = get_time_of_day_theme(clean_name, local_hour)
 
@@ -870,7 +889,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v2.2.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v2.5.0")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
