@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and 100% gapless universal EPG grid v1.9.0.
+100% unlocked Adult XXX channels, and multi-source EPG redundancy (is.gd/fullepg & epg.cloudns.org) v1.9.5.
 """
 
 import os
@@ -12,6 +12,7 @@ import time
 import json
 import socket
 import gzip
+import ssl
 import re
 import datetime
 import xml.etree.ElementTree as ET
@@ -49,7 +50,11 @@ OUTBOUND_PROXY = options.get("outbound_proxy", "").strip()
 CONFIG_HOST_IP = options.get("host_ip", "").strip()
 PORT = int(options.get("server_port", 8080))
 
-FULLEPG_URL = "https://is.gd/fullepg"
+FULLEPG_URLS = [
+    "https://is.gd/fullepg",
+    "https://epg.cloudns.org/dl.php",
+    "http://epg.cloudns.org/dl.php"
+]
 cached_fullepg_xml = None
 last_fullepg_fetch_time = 0
 
@@ -282,25 +287,32 @@ def fetch_fullepg_data():
     if cached_fullepg_xml and (now - last_fullepg_fetch_time) < 21600:
         return cached_fullepg_xml
 
-    try:
-        req = urllib.request.Request(
-            FULLEPG_URL,
-            headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
-        )
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = resp.read()
-            if data[:2] == b'\x1f\x8b':
-                decompressed = gzip.decompress(data).decode('utf-8', errors='ignore')
-            else:
-                decompressed = data.decode('utf-8', errors='ignore')
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
 
-            cached_fullepg_xml = decompressed
-            last_fullepg_fetch_time = now
-            print(f"[Live TV DVR] ✅ Успешно зареден пълен EPG справочник от {FULLEPG_URL} ({len(decompressed)} байта)")
-            return decompressed
-    except Exception as e:
-        print(f"[Live TV DVR] Warning fetching full EPG from {FULLEPG_URL}: {e}")
-        return None
+    for u in FULLEPG_URLS:
+        try:
+            req = urllib.request.Request(
+                u,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept-Encoding": "gzip"}
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=12) as resp:
+                data = resp.read()
+                if data[:2] == b'\x1f\x8b':
+                    decompressed = gzip.decompress(data).decode('utf-8', errors='ignore')
+                else:
+                    decompressed = data.decode('utf-8', errors='ignore')
+
+                if len(decompressed) > 1000 and "</tv>" in decompressed:
+                    cached_fullepg_xml = decompressed
+                    last_fullepg_fetch_time = now
+                    print(f"[Live TV DVR] ✅ Успешно зареден пълен EPG справочник от {u} ({len(decompressed)} байта)")
+                    return decompressed
+        except Exception as e:
+            print(f"[Live TV DVR] Warning fetching EPG from {u}: {e}")
+
+    return None
 
 
 def fetch_bulsatcom_channels():
@@ -492,7 +504,7 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Integrate 100% authentic Bulgarian EPG from https://is.gd/fullepg with absolute UTC timestamps and 100% gapless universal coverage."""
+    """Integrate authentic Bulgarian EPG with absolute UTC timestamps and 100% gapless universal coverage across multi-sources."""
     global cached_epg_xml
 
     current_sec = int(time.time())
@@ -532,7 +544,7 @@ def generate_xmltv_epg(channels, epg_programs):
                 real_spans_by_channel[ch_id] = []
             real_spans_by_channel[ch_id].append((p_start, p_stop))
 
-    # 1. Output authentic programmes from is.gd/fullepg if available
+    # 1. Output authentic programmes from external EPG source if available
     if fullepg_text:
         try:
             root = ET.fromstring(fullepg_text)
@@ -961,7 +973,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.9.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.9.5")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
