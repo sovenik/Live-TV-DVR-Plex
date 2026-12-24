@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and multi-source EPG redundancy (is.gd/fullepg & epg.cloudns.org) v1.9.5.
+100% unlocked Adult XXX channels, and 100% gapless EPG generator with inter-program gap filling v2.0.0.
 """
 
 import os
@@ -12,7 +12,6 @@ import time
 import json
 import socket
 import gzip
-import ssl
 import re
 import datetime
 import xml.etree.ElementTree as ET
@@ -50,11 +49,7 @@ OUTBOUND_PROXY = options.get("outbound_proxy", "").strip()
 CONFIG_HOST_IP = options.get("host_ip", "").strip()
 PORT = int(options.get("server_port", 8080))
 
-FULLEPG_URLS = [
-    "https://is.gd/fullepg",
-    "https://epg.cloudns.org/dl.php",
-    "http://epg.cloudns.org/dl.php"
-]
+FULLEPG_URL = "https://is.gd/fullepg"
 cached_fullepg_xml = None
 last_fullepg_fetch_time = 0
 
@@ -287,32 +282,25 @@ def fetch_fullepg_data():
     if cached_fullepg_xml and (now - last_fullepg_fetch_time) < 21600:
         return cached_fullepg_xml
 
-    ssl_ctx = ssl.create_default_context()
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
+    try:
+        req = urllib.request.Request(
+            FULLEPG_URL,
+            headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+            if data[:2] == b'\x1f\x8b':
+                decompressed = gzip.decompress(data).decode('utf-8', errors='ignore')
+            else:
+                decompressed = data.decode('utf-8', errors='ignore')
 
-    for u in FULLEPG_URLS:
-        try:
-            req = urllib.request.Request(
-                u,
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept-Encoding": "gzip"}
-            )
-            with urllib.request.urlopen(req, context=ssl_ctx, timeout=12) as resp:
-                data = resp.read()
-                if data[:2] == b'\x1f\x8b':
-                    decompressed = gzip.decompress(data).decode('utf-8', errors='ignore')
-                else:
-                    decompressed = data.decode('utf-8', errors='ignore')
-
-                if len(decompressed) > 1000 and "</tv>" in decompressed:
-                    cached_fullepg_xml = decompressed
-                    last_fullepg_fetch_time = now
-                    print(f"[Live TV DVR] ✅ Успешно зареден пълен EPG справочник от {u} ({len(decompressed)} байта)")
-                    return decompressed
-        except Exception as e:
-            print(f"[Live TV DVR] Warning fetching EPG from {u}: {e}")
-
-    return None
+            cached_fullepg_xml = decompressed
+            last_fullepg_fetch_time = now
+            print(f"[Live TV DVR] ✅ Успешно зареден пълен EPG справочник от {FULLEPG_URL} ({len(decompressed)} байта)")
+            return decompressed
+    except Exception as e:
+        print(f"[Live TV DVR] Warning fetching full EPG from {FULLEPG_URL}: {e}")
+        return None
 
 
 def fetch_bulsatcom_channels():
@@ -504,7 +492,7 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Integrate authentic Bulgarian EPG with absolute UTC timestamps and 100% gapless universal coverage across multi-sources."""
+    """Integrate 100% authentic Bulgarian EPG with exact gap-filling between authentic programmes."""
     global cached_epg_xml
 
     current_sec = int(time.time())
@@ -531,8 +519,6 @@ def generate_xmltv_epg(channels, epg_programs):
         sb.append('  </channel>')
 
     real_spans_by_channel = {}
-
-    # Map Elemental.TV live real programmes
     for epg in epg_programs:
         ch_id = str(epg.get("channel_id", ""))
         p_start = epg.get("start", 0)
@@ -544,7 +530,7 @@ def generate_xmltv_epg(channels, epg_programs):
                 real_spans_by_channel[ch_id] = []
             real_spans_by_channel[ch_id].append((p_start, p_stop))
 
-    # 1. Output authentic programmes from external EPG source if available
+    # 1. Integrate authentic programmes from external EPG with gap-filling
     if fullepg_text:
         try:
             root = ET.fromstring(fullepg_text)
@@ -590,15 +576,17 @@ def generate_xmltv_epg(channels, epg_programs):
             for ch in channels:
                 ch_id = str(ch["id"])
                 clean_id = escape_xml(ch_id)
+                clean_name = escape_xml(ch["name"])
                 f_ch_id = elemental_to_fullepg.get(ch_id)
 
                 if f_ch_id and f_ch_id in fullepg_progs_by_id:
+                    ch_progs = []
                     for prog in fullepg_progs_by_id[f_ch_id]:
                         raw_start = prog.get('start', '')
                         raw_stop = prog.get('stop', '')
 
-                        p_start = normalize_xmltv_timestamp(raw_start)
-                        p_stop = normalize_xmltv_timestamp(raw_stop)
+                        p_start_str = normalize_xmltv_timestamp(raw_start)
+                        p_stop_str = normalize_xmltv_timestamp(raw_stop)
 
                         title_elem = prog.find('title')
                         p_title = escape_xml(title_elem.text) if title_elem is not None and title_elem.text else ""
@@ -609,14 +597,52 @@ def generate_xmltv_epg(channels, epg_programs):
                         cat_elem = prog.find('category')
                         p_cat = escape_xml(cat_elem.text) if cat_elem is not None and cat_elem.text else ""
 
-                        if p_start and p_stop and p_title:
-                            sb.append(f'  <programme start="{p_start}" stop="{p_stop}" channel="{clean_id}">')
-                            sb.append(f'    <title lang="bg">{p_title}</title>')
-                            if p_desc:
-                                sb.append(f'    <desc lang="bg">{p_desc}</desc>')
-                            if p_cat:
-                                sb.append(f'    <category lang="bg">{p_cat}</category>')
-                            sb.append('  </programme>')
+                        if p_start_str and p_stop_str and p_title:
+                            try:
+                                epoch_start = int(datetime.datetime.strptime(p_start_str[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc).timestamp())
+                                epoch_stop = int(datetime.datetime.strptime(p_stop_str[:14], "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc).timestamp())
+                                ch_progs.append({
+                                    "start_str": p_start_str,
+                                    "stop_str": p_stop_str,
+                                    "start_epoch": epoch_start,
+                                    "stop_epoch": epoch_stop,
+                                    "title": p_title,
+                                    "desc": p_desc,
+                                    "cat": p_cat
+                                })
+                            except Exception:
+                                pass
+
+                    ch_progs.sort(key=lambda x: x["start_epoch"])
+
+                    # Output sorted programs and fill gaps between them
+                    for i in range(len(ch_progs)):
+                        curr = ch_progs[i]
+                        sb.append(f'  <programme start="{curr["start_str"]}" stop="{curr["stop_str"]}" channel="{clean_id}">')
+                        sb.append(f'    <title lang="bg">{curr["title"]}</title>')
+                        if curr["desc"]:
+                            sb.append(f'    <desc lang="bg">{curr["desc"]}</desc>')
+                        if curr["cat"]:
+                            sb.append(f'    <category lang="bg">{curr["cat"]}</category>')
+                        sb.append('  </programme>')
+
+                        # Check for gap to next program
+                        if i < len(ch_progs) - 1:
+                            nxt = ch_progs[i + 1]
+                            if nxt["start_epoch"] > curr["stop_epoch"] + 60:
+                                g_start = curr["stop_epoch"]
+                                g_stop = nxt["start_epoch"]
+                                local_h = int(time.strftime("%H", time.localtime(g_start)))
+                                block_title = get_time_of_day_theme(clean_name, local_h)
+
+                                g_start_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(g_start))
+                                g_stop_xml = time.strftime("%Y%m%d%H%M00 +0000", time.gmtime(g_stop))
+
+                                sb.append(f'  <programme start="{g_start_xml}" stop="{g_stop_xml}" channel="{clean_id}">')
+                                sb.append(f'    <title lang="bg">{block_title}</title>')
+                                sb.append('    <desc lang="bg">ТВ програма</desc>')
+                                sb.append('    <category lang="bg">IPTV Guide</category>')
+                                sb.append('  </programme>')
         except Exception as e:
             print(f"[Live TV DVR] Exception parsing full EPG XML: {e}")
 
@@ -973,7 +999,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v1.9.5")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v2.0.0")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
