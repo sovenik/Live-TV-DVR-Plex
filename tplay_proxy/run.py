@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and 100% type-safe overlaps_any_real v1.0.2.
+Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and VOD Recordings ("На запис") for TiviMate v1.1.0.
 """
 
 import os
@@ -809,26 +809,52 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             host_clean = host_header.split(":")[0]
             port_clean = host_header.split(":")[1] if ":" in host_header else str(PORT)
 
-            resp_json = {
-                "user_info": {
-                    "username": params.get("username", ["admin"])[0],
-                    "password": params.get("password", ["admin"])[0],
-                    "message": "tPlay Proxy Active",
-                    "status": "Active",
-                    "exp_date": "1988117200",
-                    "is_trial": "0",
-                    "active_cons": "1",
-                    "max_connections": "10"
-                },
-                "server_info": {
-                    "url": host_clean,
-                    "port": port_clean,
-                    "https_port": port_clean,
-                    "server_protocol": "http",
-                    "rtmp_port": "80",
-                    "timezone": "Europe/Sofia"
+            action = params.get("action", [None])[0]
+
+            if action == "get_vod_categories":
+                resp_json = [
+                    {"category_id": "1", "category_name": "На запис - Филми", "parent_id": 0},
+                    {"category_id": "2", "category_name": "На запис - Предавания", "parent_id": 0}
+                ]
+            elif action == "get_vod_streams":
+                resp_json = []
+                for idx, ch in enumerate(cached_channels, 1):
+                    resp_json.append({
+                        "num": idx,
+                        "name": f"Запис: {ch['name']}",
+                        "stream_type": "movie",
+                        "stream_id": ch['id'],
+                        "stream_icon": ch.get("logo", ""),
+                        "rating": "5.0",
+                        "rating_52": 5.0,
+                        "added": str(int(time.time())),
+                        "category_id": "1",
+                        "container_extension": "m3u8",
+                        "custom_sid": "",
+                        "direct_source": ""
+                    })
+            else:
+                resp_json = {
+                    "user_info": {
+                        "username": params.get("username", ["admin"])[0],
+                        "password": params.get("password", ["admin"])[0],
+                        "message": "tPlay Proxy Active",
+                        "status": "Active",
+                        "exp_date": "1988117200",
+                        "is_trial": "0",
+                        "active_cons": "1",
+                        "max_connections": "10"
+                    },
+                    "server_info": {
+                        "url": host_clean,
+                        "port": port_clean,
+                        "https_port": port_clean,
+                        "server_protocol": "http",
+                        "rtmp_port": "80",
+                        "timezone": "Europe/Sofia"
+                    }
                 }
-            }
+
             bytes_data = json.dumps(resp_json).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -858,7 +884,28 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
-        # 5. Proxy Video Segment Chunks
+        # 5. Movie VOD Stream Endpoint
+        if parsed.path.startswith("/movie/") and (parsed.path.endswith(".m3u8") or parsed.path.endswith(".ts") or parsed.path.endswith(".mp4")):
+            parts = parsed.path.split("/")
+            if len(parts) >= 5:
+                stream_file = parts[-1]
+                ch_id = stream_file.rsplit(".", 1)[0]
+                manifest = get_tplay_stream_manifest(ch_id, None, host_header)
+                if manifest:
+                    bytes_data = manifest.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+                    self.send_header("Content-Length", str(len(bytes_data)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.safe_write(bytes_data)
+                    return
+
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        # 6. Proxy Video Segment Chunks
         if parsed.path == "/elemental_proxy":
             target_url_encoded = params.get("url", [None])[0]
             if target_url_encoded:
@@ -888,7 +935,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v1.0.2")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v1.1.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
