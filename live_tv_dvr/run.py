@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and full VOD Recordings section ("На запис") for TiviMate v3.8.0.
+100% unlocked Adult XXX channels, and full VOD Recordings section ("На запис") for TiviMate v4.0.0.
 """
 
 import os
@@ -390,22 +390,40 @@ def fetch_elemental_channels():
     epg_list = []
 
     with urllib.request.urlopen(req, timeout=15) as resp:
-        body = json.loads(resp.read().decode("utf-8")).get("data", {})
+        raw_body = json.loads(resp.read().decode("utf-8"))
+        data_content = raw_body.get("data") if isinstance(raw_body, dict) and "data" in raw_body else raw_body
+
+        channel_items = []
+        if isinstance(data_content, dict):
+            for k, v in data_content.items():
+                if isinstance(v, dict):
+                    ch_obj = dict(v)
+                    if "id" not in ch_obj:
+                        ch_obj["id"] = str(k)
+                    channel_items.append(ch_obj)
+        elif isinstance(data_content, list):
+            for v in data_content:
+                if isinstance(v, dict):
+                    channel_items.append(v)
+
         idx = 1
-        for ch_id, ch_obj in body.items():
-            if not isinstance(ch_obj, dict):
-                continue
-            name = ch_obj.get("name", f"Канал {idx}")
+        for ch_obj in channel_items:
+            ch_id = str(ch_obj.get("id") or ch_obj.get("chan_id") or idx)
+            name = str(ch_obj.get("name") or ch_obj.get("chan_name") or f"Канал {idx}")
             cat_key = str(ch_obj.get("category", "0"))
-            cat_name = cats_map.get(cat_key, "Общи")
+            cat_name = str(cats_map.get(cat_key, "Общи"))
 
             images = ch_obj.get("images", {})
-            base_url = images.get("baseURL", "https://play.elemental.tv/channel-logos/")
-            logo_file = images.get("png350White") or images.get("svgColor") or images.get("png700White") or ""
+            base_url = "https://play.elemental.tv/channel-logos/"
+            logo_file = ""
+            if isinstance(images, dict):
+                base_url = str(images.get("baseURL", base_url))
+                logo_file = str(images.get("png350White") or images.get("svgColor") or images.get("png700White") or "")
+
             logo_url = f"{base_url}{logo_file}" if logo_file else ""
 
             ch_list.append({
-                "id": str(ch_id),
+                "id": ch_id,
                 "name": name,
                 "logo": logo_url,
                 "category": cat_name
@@ -414,23 +432,23 @@ def fetch_elemental_channels():
             cur_epg = ch_obj.get("currentepg")
             if isinstance(cur_epg, dict):
                 epg_list.append({
-                    "channel_id": str(ch_id),
-                    "title": cur_epg.get("title", ""),
-                    "desc": cur_epg.get("fulltext") or cur_epg.get("shorttext", ""),
+                    "channel_id": ch_id,
+                    "title": str(cur_epg.get("title", "")),
+                    "desc": str(cur_epg.get("fulltext") or cur_epg.get("shorttext", "")),
                     "start": int(cur_epg.get("start", 0)),
                     "stop": int(cur_epg.get("stop", 0)),
-                    "category": cur_epg.get("major_category", "")
+                    "category": str(cur_epg.get("major_category", ""))
                 })
 
             next_epg = ch_obj.get("nextepg")
             if isinstance(next_epg, dict):
                 epg_list.append({
-                    "channel_id": str(ch_id),
-                    "title": next_epg.get("title", ""),
-                    "desc": next_epg.get("fulltext") or next_epg.get("shorttext", ""),
+                    "channel_id": ch_id,
+                    "title": str(next_epg.get("title", "")),
+                    "desc": str(next_epg.get("fulltext") or next_epg.get("shorttext", "")),
                     "start": int(next_epg.get("start", 0)),
                     "stop": int(next_epg.get("stop", 0)),
-                    "category": next_epg.get("major_category", "")
+                    "category": str(next_epg.get("major_category", ""))
                 })
 
             epg_arr = ch_obj.get("epg") or ch_obj.get("programs") or ch_obj.get("schedule") or []
@@ -438,12 +456,12 @@ def fetch_elemental_channels():
                 for item in epg_arr:
                     if isinstance(item, dict):
                         epg_list.append({
-                            "channel_id": str(ch_id),
-                            "title": item.get("title", ""),
-                            "desc": item.get("fulltext") or item.get("shorttext", ""),
+                            "channel_id": ch_id,
+                            "title": str(item.get("title", "")),
+                            "desc": str(item.get("fulltext") or item.get("shorttext", "")),
                             "start": int(item.get("start", 0)),
                             "stop": int(item.get("stop", 0)),
-                            "category": item.get("major_category", "")
+                            "category": str(item.get("major_category", ""))
                         })
 
             idx += 1
@@ -1068,7 +1086,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v3.8.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v4.0.0")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
