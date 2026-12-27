@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV, tPlay (Telekabel / PlayTV.bg), and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup,
-Xtream Codes API, 100% unlocked Adult XXX channels, and robust tPlay JSON channel array parser v3.6.0.
+Xtream Codes API, 100% unlocked Adult XXX channels, and full traceback tPlay parser v3.6.1.
 """
 
 import os
@@ -15,6 +15,7 @@ import gzip
 import ssl
 import re
 import datetime
+import traceback
 import xml.etree.ElementTree as ET
 import urllib.request
 import urllib.parse
@@ -377,15 +378,19 @@ def fetch_tplay_channels():
             headers={"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
         )
         with http_opener.open(c_req, timeout=15) as c_resp:
-            c_data = json.loads(c_resp.read().decode("utf-8")).get("data", {})
+            c_raw = json.loads(c_resp.read().decode("utf-8"))
+            c_data = c_raw.get("data") if isinstance(c_raw, dict) and "data" in c_raw else c_raw
             if isinstance(c_data, dict):
                 for k, v in c_data.items():
                     if isinstance(v, dict) and "name" in v:
-                        cats_map[str(k)] = v["name"]
+                        cats_map[str(k)] = str(v["name"])
             elif isinstance(c_data, list):
                 for item in c_data:
-                    if isinstance(item, dict) and "id" in item and "name" in item:
-                        cats_map[str(item["id"])] = item["name"]
+                    if isinstance(item, dict):
+                        cid = item.get("id") or item.get("cat_id") or item.get("category_id")
+                        cname = item.get("name") or item.get("category_name")
+                        if cid and cname:
+                            cats_map[str(cid)] = str(cname)
     except Exception as e:
         print(f"[Live TV DVR] tPlay categories fetch info: {e}")
 
@@ -398,58 +403,66 @@ def fetch_tplay_channels():
     ch_list = []
     epg_list = []
 
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw_body = json.loads(resp.read().decode("utf-8"))
-        data_content = raw_body.get("data") if isinstance(raw_body, dict) and "data" in raw_body else raw_body
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_body = json.loads(resp.read().decode("utf-8"))
+            data_content = raw_body.get("data") if isinstance(raw_body, dict) and "data" in raw_body else raw_body
 
-        channel_items = []
-        if isinstance(data_content, dict):
-            for k, v in data_content.items():
-                if isinstance(v, dict):
-                    ch_obj = dict(v)
-                    if "id" not in ch_obj:
-                        ch_obj["id"] = str(k)
-                    channel_items.append(ch_obj)
-        elif isinstance(data_content, list):
-            for v in data_content:
-                if isinstance(v, dict):
-                    channel_items.append(v)
+            channel_items = []
+            if isinstance(data_content, dict):
+                for k, v in data_content.items():
+                    if isinstance(v, dict):
+                        ch_obj = dict(v)
+                        if "id" not in ch_obj:
+                            ch_obj["id"] = str(k)
+                        channel_items.append(ch_obj)
+            elif isinstance(data_content, list):
+                for v in data_content:
+                    if isinstance(v, dict):
+                        channel_items.append(v)
 
-        idx = 1
-        for ch_obj in channel_items:
-            ch_id = str(ch_obj.get("id") or ch_obj.get("chan_id") or idx)
-            name = ch_obj.get("name") or ch_obj.get("chan_name") or f"tPlay Канал {idx}"
-            cat_key = str(ch_obj.get("category", "0"))
-            cat_name = cats_map.get(cat_key, "tPlay")
+            idx = 1
+            for ch_obj in channel_items:
+                ch_id = str(ch_obj.get("id") or ch_obj.get("chan_id") or idx)
+                name = str(ch_obj.get("name") or ch_obj.get("chan_name") or f"tPlay Канал {idx}")
+                cat_key = str(ch_obj.get("category", "0"))
+                cat_name = str(cats_map.get(cat_key, "tPlay"))
 
-            images = ch_obj.get("images", {})
-            base_url = images.get("baseURL", "https://portal.playtv.bg/channel-logos/") if isinstance(images, dict) else "https://portal.playtv.bg/channel-logos/"
-            logo_file = images.get("png350White") or images.get("svgColor") or images.get("png700White") or "" if isinstance(images, dict) else ""
-            logo_url = f"{base_url}{logo_file}" if logo_file else ""
+                images = ch_obj.get("images", {})
+                base_url = "https://portal.playtv.bg/channel-logos/"
+                logo_file = ""
+                if isinstance(images, dict):
+                    base_url = str(images.get("baseURL", base_url))
+                    logo_file = str(images.get("png350White") or images.get("svgColor") or images.get("png700White") or "")
 
-            ch_list.append({
-                "id": ch_id,
-                "name": name,
-                "logo": logo_url,
-                "category": cat_name
-            })
+                logo_url = f"{base_url}{logo_file}" if logo_file else ""
 
-            cur_epg = ch_obj.get("currentepg")
-            if isinstance(cur_epg, dict):
-                epg_list.append({
-                    "channel_id": ch_id,
-                    "title": cur_epg.get("title", ""),
-                    "desc": cur_epg.get("fulltext") or cur_epg.get("shorttext", ""),
-                    "start": int(cur_epg.get("start", 0)),
-                    "stop": int(cur_epg.get("stop", 0)),
-                    "category": cur_epg.get("major_category", "")
+                ch_list.append({
+                    "id": ch_id,
+                    "name": name,
+                    "logo": logo_url,
+                    "category": cat_name
                 })
 
-            idx += 1
+                cur_epg = ch_obj.get("currentepg")
+                if isinstance(cur_epg, dict):
+                    epg_list.append({
+                        "channel_id": ch_id,
+                        "title": str(cur_epg.get("title", "")),
+                        "desc": str(cur_epg.get("fulltext") or cur_epg.get("shorttext", "")),
+                        "start": int(cur_epg.get("start", 0)),
+                        "stop": int(cur_epg.get("stop", 0)),
+                        "category": str(cur_epg.get("major_category", ""))
+                    })
 
-    cached_channels = ch_list
-    generate_xmltv_epg(ch_list, epg_list)
-    print(f"[Live TV DVR] ✅ Успешно заредени {len(ch_list)} канала от tPlay (PlayTV.bg)!")
+                idx += 1
+
+        cached_channels = ch_list
+        generate_xmltv_epg(ch_list, epg_list)
+        print(f"[Live TV DVR] ✅ Успешно заредени {len(ch_list)} канала от tPlay (PlayTV.bg)!")
+    except Exception as e:
+        print(f"[Live TV DVR] ❌ Грешка при начално зареждане на канали от tPlay: {e}")
+        print(traceback.format_exc())
 
 
 def fetch_bulsatcom_channels():
@@ -1179,7 +1192,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v3.6.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v3.6.1")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
