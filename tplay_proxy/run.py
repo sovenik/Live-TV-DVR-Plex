@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and verified 1080p HLS stream URLs v2.5.0.
+Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and local proxy stream URL v3.0.0.
 """
 
 import os
@@ -632,7 +632,6 @@ def build_m3u_playlist(host_with_port):
         logo = ch.get("logo", "")
         cat = ch.get("category", "tPlay")
 
-        token = active_access_token or TPLAY_TOKEN
         stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
         catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
 
@@ -913,7 +912,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v2.5.0")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v3.0.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
