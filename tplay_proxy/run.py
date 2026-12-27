@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and clean tplay_token option v1.0.1.
+Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and 100% type-safe overlaps_any_real v1.0.2.
 """
 
 import os
@@ -397,6 +397,8 @@ def generate_xmltv_epg(channels, epg_programs):
 
     current_sec = int(time.time())
     top_of_hour = current_sec - (current_sec % 3600)
+    grid_start = top_of_hour - (84 * 3600)
+    grid_end = top_of_hour + (24 * 3600)
 
     fullepg_text = fetch_fullepg_data()
 
@@ -580,7 +582,15 @@ def generate_xmltv_epg(channels, epg_programs):
 
     def overlaps_any_real(channel_id, b_start, b_stop):
         spans = real_spans_by_channel.get(channel_id, [])
-        for r_start, r_stop in spans:
+        for p in spans:
+            if isinstance(p, dict):
+                r_start = p.get("start", 0)
+                r_stop = p.get("stop", 0)
+            elif isinstance(p, (list, tuple)) and len(p) >= 2:
+                r_start, r_stop = p[0], p[1]
+            else:
+                continue
+
             if b_start < r_stop and b_stop > r_start:
                 return True
         return False
@@ -878,7 +888,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v1.0.1")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v1.0.2")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")

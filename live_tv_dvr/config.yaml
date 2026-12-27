@@ -1,6 +1,6 @@
 name: "Live TV DVR Plex (Elemental.TV)"
 description: "Local M3U8 & XMLTV EPG Server for Elemental.TV for Home Assistant, Plex DVR & TiviMate"
-version: "3.7.0"
+version: "3.7.1"
 slug: "live_tv_dvr_plex"
 init: false
 hostnetwork: true

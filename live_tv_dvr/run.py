@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 Live TV DVR Plex & Home Assistant Add-on Server
-Supports Elemental.TV, tPlay (Telekabel / PlayTV.bg), and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup,
-Xtream Codes API, 100% unlocked Adult XXX channels, and full traceback tPlay parser v3.6.1.
+Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
+100% unlocked Adult XXX channels, and type-safe spans checker v3.7.1.
 """
 
 import os
@@ -25,7 +25,7 @@ from socketserver import ThreadingMixIn
 # Load Home Assistant Add-on options from /data/options.json
 OPTIONS_FILE = "/data/options.json"
 options = {
-    "provider_mode": "TPLAY",
+    "provider_mode": "ELEMENTAL",
     "username": "",
     "password": "",
     "elemental_token": "",
@@ -42,7 +42,7 @@ if os.path.exists(OPTIONS_FILE):
     except Exception as e:
         print(f"[Live TV DVR] Warning reading options.json: {e}")
 
-PROVIDER_MODE = options.get("provider_mode", "TPLAY").upper()
+PROVIDER_MODE = options.get("provider_mode", "ELEMENTAL").upper()
 USERNAME = options.get("username", "").strip()
 PASSWORD = options.get("password", "").strip()
 ELEMENTAL_TOKEN = options.get("elemental_token", "").strip()
@@ -79,7 +79,7 @@ if OUTBOUND_PROXY:
         "http": OUTBOUND_PROXY,
         "https": OUTBOUND_PROXY
     })
-    print(f"[Live TV DVR] 🛡️ Активирано изходящо прокси: {OUTBOUND_PROXY}")
+    print(f"[Live TV DVR] 🛡️ Активирано изходящо прокси за Elemental.TV: {OUTBOUND_PROXY}")
 
 http_opener = urllib.request.build_opener(PreservingRedirectHandler, proxy_handler)
 
@@ -173,65 +173,6 @@ def get_local_ip():
         pass
 
     return "127.0.0.1"
-
-
-def login_tplay(user, pwd):
-    global active_access_token
-
-    if ELEMENTAL_TOKEN and not ELEMENTAL_TOKEN.startswith("ИЛИ"):
-        active_access_token = ELEMENTAL_TOKEN
-        return ELEMENTAL_TOKEN
-
-    if not user or not pwd:
-        raise ValueError("Моля въведете вашите tPlay имейл и парола в таб Configuration!")
-
-    url = "https://portal.playtv.bg/v1/users/login"
-    payload = json.dumps({
-        "email": user,
-        "username": user,
-        "password": pwd,
-        "grant_type": "password",
-        "rememberme": 1
-    }).encode("utf-8")
-
-    req = urllib.request.Request(
-        url, data=payload,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Content-Type": "application/json; charset=UTF-8",
-            "Accept": "application/json"
-        },
-        method="POST"
-    )
-
-    try:
-        with http_opener.open(req, timeout=15) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-            token = (
-                body.get("data", {}).get("access_token") or
-                body.get("data", {}).get("token") or
-                body.get("access_token") or
-                body.get("token")
-            )
-            if not token:
-                raise ValueError("Не беше получен access_token от tPlay (PlayTV.bg). Проверете имейла и паролата.")
-            active_access_token = str(token).strip()
-            print(f"[Live TV DVR] ✅ Успешен вход в tPlay (PlayTV.bg)! Token: {active_access_token[:15]}...")
-            return active_access_token
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="ignore")
-        try:
-            err_json = json.loads(err_body)
-            msg = (
-                err_json.get("error_info", {}).get("description") or
-                err_json.get("message") or
-                "Грешни данни за вход"
-            )
-            raise ValueError(f"tPlay: {msg}")
-        except Exception:
-            if e.code == 400:
-                raise ValueError("Грешен имейл или парола за tPlay! Моля проверете данните си в таб Configuration.")
-            raise ValueError(f"Грешка при вход в tPlay (код: {e.code})")
 
 
 def login_bulsatcom(user, pwd):
@@ -362,107 +303,6 @@ def fetch_fullepg_data():
     except Exception as e:
         print(f"[Live TV DVR] Warning fetching full EPG from {FULLEPG_URL}: {e}")
         return None
-
-
-def fetch_tplay_channels():
-    global active_access_token, cached_channels, cached_epg_xml, cached_playlist_m3u
-    token = active_access_token or ELEMENTAL_TOKEN
-    if not token or token.startswith("ИЛИ"):
-        token = login_tplay(USERNAME, PASSWORD)
-
-    # 1. Fetch categories
-    cats_map = {}
-    try:
-        c_req = urllib.request.Request(
-            "https://portal.playtv.bg/v1/channels/categories",
-            headers={"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
-        )
-        with http_opener.open(c_req, timeout=15) as c_resp:
-            c_raw = json.loads(c_resp.read().decode("utf-8"))
-            c_data = c_raw.get("data") if isinstance(c_raw, dict) and "data" in c_raw else c_raw
-            if isinstance(c_data, dict):
-                for k, v in c_data.items():
-                    if isinstance(v, dict) and "name" in v:
-                        cats_map[str(k)] = str(v["name"])
-            elif isinstance(c_data, list):
-                for item in c_data:
-                    if isinstance(item, dict):
-                        cid = item.get("id") or item.get("cat_id") or item.get("category_id")
-                        cname = item.get("name") or item.get("category_name")
-                        if cid and cname:
-                            cats_map[str(cid)] = str(cname)
-    except Exception as e:
-        print(f"[Live TV DVR] tPlay categories fetch info: {e}")
-
-    # 2. Fetch channels
-    req = urllib.request.Request(
-        "https://portal.playtv.bg/v1/channels",
-        headers={"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
-    )
-
-    ch_list = []
-    epg_list = []
-
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw_body = json.loads(resp.read().decode("utf-8"))
-            data_content = raw_body.get("data") if isinstance(raw_body, dict) and "data" in raw_body else raw_body
-
-            channel_items = []
-            if isinstance(data_content, dict):
-                for k, v in data_content.items():
-                    if isinstance(v, dict):
-                        ch_obj = dict(v)
-                        if "id" not in ch_obj:
-                            ch_obj["id"] = str(k)
-                        channel_items.append(ch_obj)
-            elif isinstance(data_content, list):
-                for v in data_content:
-                    if isinstance(v, dict):
-                        channel_items.append(v)
-
-            idx = 1
-            for ch_obj in channel_items:
-                ch_id = str(ch_obj.get("id") or ch_obj.get("chan_id") or idx)
-                name = str(ch_obj.get("name") or ch_obj.get("chan_name") or f"tPlay Канал {idx}")
-                cat_key = str(ch_obj.get("category", "0"))
-                cat_name = str(cats_map.get(cat_key, "tPlay"))
-
-                images = ch_obj.get("images", {})
-                base_url = "https://portal.playtv.bg/channel-logos/"
-                logo_file = ""
-                if isinstance(images, dict):
-                    base_url = str(images.get("baseURL", base_url))
-                    logo_file = str(images.get("png350White") or images.get("svgColor") or images.get("png700White") or "")
-
-                logo_url = f"{base_url}{logo_file}" if logo_file else ""
-
-                ch_list.append({
-                    "id": ch_id,
-                    "name": name,
-                    "logo": logo_url,
-                    "category": cat_name
-                })
-
-                cur_epg = ch_obj.get("currentepg")
-                if isinstance(cur_epg, dict):
-                    epg_list.append({
-                        "channel_id": ch_id,
-                        "title": str(cur_epg.get("title", "")),
-                        "desc": str(cur_epg.get("fulltext") or cur_epg.get("shorttext", "")),
-                        "start": int(cur_epg.get("start", 0)),
-                        "stop": int(cur_epg.get("stop", 0)),
-                        "category": str(cur_epg.get("major_category", ""))
-                    })
-
-                idx += 1
-
-        cached_channels = ch_list
-        generate_xmltv_epg(ch_list, epg_list)
-        print(f"[Live TV DVR] ✅ Успешно заредени {len(ch_list)} канала от tPlay (PlayTV.bg)!")
-    except Exception as e:
-        print(f"[Live TV DVR] ❌ Грешка при начално зареждане на канали от tPlay: {e}")
-        print(traceback.format_exc())
 
 
 def fetch_bulsatcom_channels():
@@ -614,9 +454,7 @@ def fetch_elemental_channels():
 
 
 def fetch_channels():
-    if PROVIDER_MODE == "TPLAY":
-        fetch_tplay_channels()
-    elif PROVIDER_MODE == "BULSATCOM":
+    if PROVIDER_MODE == "BULSATCOM":
         fetch_bulsatcom_channels()
     else:
         fetch_elemental_channels()
@@ -846,7 +684,15 @@ def generate_xmltv_epg(channels, epg_programs):
 
     def overlaps_any_real(channel_id, b_start, b_stop):
         spans = real_spans_by_channel.get(channel_id, [])
-        for r_start, r_stop in spans:
+        for p in spans:
+            if isinstance(p, dict):
+                r_start = p.get("start", 0)
+                r_stop = p.get("stop", 0)
+            elif isinstance(p, (list, tuple)) and len(p) >= 2:
+                r_start, r_stop = p[0], p[1]
+            else:
+                continue
+
             if b_start < r_stop and b_stop > r_start:
                 return True
         return False
@@ -886,14 +732,9 @@ def build_m3u_playlist(host_with_port):
         ch_id = ch["id"]
         clean_name = ch["name"].replace('"', "'")
         logo = ch.get("logo", "")
-        cat = ch.get("category", "tPlay")
+        cat = ch.get("category", "Общи")
 
-        if PROVIDER_MODE == "TPLAY":
-            token = active_access_token or ELEMENTAL_TOKEN
-            stream_url = f"https://portal.playtv.bg/v1/playlists/{ch_id}/t.{token}/0.m3u8"
-        else:
-            stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
-
+        stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
         catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
 
         sb.append(f'#EXTINF:-1 tvg-id="{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
@@ -933,13 +774,8 @@ def rewrite_manifest_for_proxy(manifest, base_url, host_header, token):
 def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
     global active_access_token
     token = active_access_token or ELEMENTAL_TOKEN
-
-    if PROVIDER_MODE == "TPLAY":
-        if not token or token.startswith("ИЛИ"):
-            token = login_tplay(USERNAME, PASSWORD)
-    else:
-        if not token or token.startswith("ИЛИ"):
-            token = login_elemental(USERNAME, PASSWORD)
+    if not token or token.startswith("ИЛИ"):
+        token = login_elemental(USERNAME, PASSWORD)
 
     current_epoch = int(time.time())
 
@@ -948,52 +784,43 @@ def get_elemental_stream_manifest(channel_id, begin_ts, host_header):
 
     pin_param = f"&pin={PARENTAL_PIN}&parental_pin={PARENTAL_PIN}&adult=1" if PARENTAL_PIN else ""
 
-    if PROVIDER_MODE == "TPLAY":
-        if begin_ts:
-            max_end = min(begin_ts + 7200, current_epoch)
-            clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8?begin={begin_ts}&end={max_end}")
-            clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}")
-        else:
-            clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8")
-            clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?access_token={token}")
+    if begin_ts:
+        max_end = min(begin_ts + 7200, current_epoch)
+        clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}")
+        clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&access_token={token}")
+
+        if PARENTAL_PIN:
+            pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}{pin_param}")
+            pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&access_token={token}{pin_param}")
     else:
-        if begin_ts:
-            max_end = min(begin_ts + 7200, current_epoch)
-            clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}")
-            clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&access_token={token}")
+        target_begin = current_epoch - 10
+        clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}")
+        clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}")
 
-            if PARENTAL_PIN:
-                pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}{pin_param}")
-                pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&access_token={token}{pin_param}")
-        else:
-            target_begin = current_epoch - 10
-            clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}")
-            clean_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}")
-
-            if PARENTAL_PIN:
-                pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}{pin_param}")
-                pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}{pin_param}")
+        if PARENTAL_PIN:
+            pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}{pin_param}")
+            pin_urls.append(f"https://play.elemental.tv/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}{pin_param}")
 
     clean_headers = {
         "Authorization": f"Bearer {token}",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Referer": "https://portal.playtv.bg/" if PROVIDER_MODE == "TPLAY" else "https://play.elemental.tv/",
-        "Origin": "https://portal.playtv.bg" if PROVIDER_MODE == "TPLAY" else "https://play.elemental.tv"
+        "Referer": "https://play.elemental.tv/",
+        "Origin": "https://play.elemental.tv"
     }
 
-    # 1. Try clean standard stream URLs first
+    # 1. Try clean standard stream URLs first (for 100% of regular TV channels)
     for u in clean_urls:
         try:
             req = urllib.request.Request(u, headers=clean_headers)
             with http_opener.open(req, timeout=10) as resp:
                 content = resp.read().decode("utf-8")
                 if "#EXTM3U" in content:
-                    base_url = "https://portal.playtv.bg/v1/playlists/" if PROVIDER_MODE == "TPLAY" else f"https://play.elemental.tv/v1/playlists/{channel_id}/"
+                    base_url = f"https://play.elemental.tv/v1/playlists/{channel_id}/"
                     return rewrite_manifest_for_proxy(content, base_url, host_header, token)
         except Exception:
             pass
 
-    # 2. Retry with Parental PIN for adult channels
+    # 2. If clean URL failed (Adult 18+ channels requiring PIN), retry with Parental PIN
     if PARENTAL_PIN and pin_urls:
         pin_headers = dict(clean_headers)
         pin_headers["X-Parental-Pin"] = PARENTAL_PIN
@@ -1020,10 +847,11 @@ def proxy_chunk_request(target_url, host_header):
     req_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "*/*",
-        "Origin": "https://portal.playtv.bg" if PROVIDER_MODE == "TPLAY" else "https://play.elemental.tv",
-        "Referer": "https://portal.playtv.bg/" if PROVIDER_MODE == "TPLAY" else "https://play.elemental.tv/"
+        "Origin": "https://play.elemental.tv",
+        "Referer": "https://play.elemental.tv/"
     }
 
+    # Only append token query param / Authorization header if URL path does NOT contain /t. (path token)
     if "/t." not in url_to_fetch:
         if token and "access_token=" not in url_to_fetch and "token=" not in url_to_fetch:
             url_to_fetch += f"?access_token={token}" if "?" in url_to_fetch else f"&access_token={token}"
@@ -1037,6 +865,7 @@ def proxy_chunk_request(target_url, host_header):
             content_type = resp.headers.get("Content-Type", "video/mp2t")
             raw_bytes = resp.read()
 
+            # Handle sub-manifests (.m3u8) recursively exactly like ElementalClient.kt in Android
             if "mpegurl" in content_type or "m3u8" in content_type or ".m3u8" in url_to_fetch:
                 manifest_text = raw_bytes.decode("utf-8", errors="ignore")
                 if "#EXTM3U" in manifest_text:
@@ -1192,7 +1021,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v3.6.1")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v3.7.1")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
