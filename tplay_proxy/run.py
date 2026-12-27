@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and 100% gapless Bulgarian EPG v1.0.0.
+Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and clean tplay_token option v1.0.1.
 """
 
 import os
@@ -25,7 +25,7 @@ OPTIONS_FILE = "/data/options.json"
 options = {
     "username": "",
     "password": "",
-    "elemental_token": "",
+    "tplay_token": "",
     "parental_pin": "0000",
     "outbound_proxy": "",
     "host_ip": "",
@@ -41,7 +41,7 @@ if os.path.exists(OPTIONS_FILE):
 
 USERNAME = options.get("username", "").strip()
 PASSWORD = options.get("password", "").strip()
-ELEMENTAL_TOKEN = options.get("elemental_token", "").strip()
+TPLAY_TOKEN = options.get("tplay_token", "").strip()
 PARENTAL_PIN = options.get("parental_pin", "0000").strip()
 OUTBOUND_PROXY = options.get("outbound_proxy", "").strip()
 CONFIG_HOST_IP = options.get("host_ip", "").strip()
@@ -174,9 +174,9 @@ def get_local_ip():
 def login_tplay(user, pwd):
     global active_access_token
 
-    if ELEMENTAL_TOKEN and not ELEMENTAL_TOKEN.startswith("ИЛИ"):
-        active_access_token = ELEMENTAL_TOKEN
-        return ELEMENTAL_TOKEN
+    if TPLAY_TOKEN and not TPLAY_TOKEN.startswith("ИЛИ"):
+        active_access_token = TPLAY_TOKEN
+        return TPLAY_TOKEN
 
     if not user or not pwd:
         raise ValueError("Моля въведете вашите tPlay имейл и парола в таб Configuration!")
@@ -259,7 +259,7 @@ def fetch_fullepg_data():
 
 def fetch_tplay_channels():
     global active_access_token, cached_channels, cached_epg_xml, cached_playlist_m3u
-    token = active_access_token or ELEMENTAL_TOKEN
+    token = active_access_token or TPLAY_TOKEN
     if not token or token.startswith("ИЛИ"):
         token = login_tplay(USERNAME, PASSWORD)
 
@@ -397,8 +397,6 @@ def generate_xmltv_epg(channels, epg_programs):
 
     current_sec = int(time.time())
     top_of_hour = current_sec - (current_sec % 3600)
-    grid_start = top_of_hour - (84 * 3600)
-    grid_end = top_of_hour + (24 * 3600)
 
     fullepg_text = fetch_fullepg_data()
 
@@ -624,7 +622,7 @@ def build_m3u_playlist(host_with_port):
         logo = ch.get("logo", "")
         cat = ch.get("category", "tPlay")
 
-        token = active_access_token or ELEMENTAL_TOKEN
+        token = active_access_token or TPLAY_TOKEN
         stream_url = f"https://portal.playtv.bg/v1/playlists/{ch_id}/t.{token}/0.m3u8"
         catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
 
@@ -664,7 +662,7 @@ def rewrite_manifest_for_proxy(manifest, base_url, host_header, token):
 
 def get_tplay_stream_manifest(channel_id, begin_ts, host_header):
     global active_access_token
-    token = active_access_token or ELEMENTAL_TOKEN
+    token = active_access_token or TPLAY_TOKEN
 
     if not token or token.startswith("ИЛИ"):
         token = login_tplay(USERNAME, PASSWORD)
@@ -703,7 +701,7 @@ def get_tplay_stream_manifest(channel_id, begin_ts, host_header):
 
 
 def proxy_chunk_request(target_url, host_header):
-    token = active_access_token or ELEMENTAL_TOKEN
+    token = active_access_token or TPLAY_TOKEN
     url_to_fetch = target_url.strip()
 
     req_headers = {
@@ -880,7 +878,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v1.0.0")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v1.0.1")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
@@ -888,7 +886,7 @@ def main():
         print(f"   🛡️ Изходящо Прокси: {OUTBOUND_PROXY}")
     print("==========================================================")
 
-    if not USERNAME and not PASSWORD and not ELEMENTAL_TOKEN:
+    if not USERNAME and not PASSWORD and not TPLAY_TOKEN:
         print("[tPlay Proxy] ⚠️ Моля въведете вашите tPlay имейл и парола в таб Configuration на добавката!")
     else:
         try:
