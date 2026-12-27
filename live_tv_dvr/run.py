@@ -3,7 +3,7 @@
 """
 Live TV DVR Plex & Home Assistant Add-on Server
 Supports Elemental.TV and Bulsatcom with M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API,
-100% unlocked Adult XXX channels, and full VOD Recordings section ("На запис") for TiviMate v4.0.0.
+100% unlocked Adult XXX channels, and clean dedicated VOD filtering v4.1.0.
 """
 
 import os
@@ -57,6 +57,7 @@ last_fullepg_fetch_time = 0
 
 active_access_token = ""
 cached_channels = []
+cached_vod_movies = []
 cached_epg_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><tv></tv>"
 cached_playlist_m3u = "#EXTM3U\n"
 
@@ -305,6 +306,57 @@ def fetch_fullepg_data():
         return None
 
 
+def fetch_elemental_vod_movies():
+    global active_access_token, cached_vod_movies
+    token = active_access_token or ELEMENTAL_TOKEN
+    if not token or token.startswith("ИЛИ"):
+        return
+
+    vod_urls = [
+        "https://play.elemental.tv/v1/vod/movies",
+        "https://play.elemental.tv/v1/movies",
+        "https://play.elemental.tv/v1/recordings"
+    ]
+
+    for u in vod_urls:
+        try:
+            req = urllib.request.Request(
+                u,
+                headers={"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
+            )
+            with http_opener.open(req, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                data_arr = body.get("data") or body.get("movies") or body.get("recordings") or []
+                if isinstance(data_arr, list) and data_arr:
+                    vod_items = []
+                    for idx, item in enumerate(data_arr, 1):
+                        if isinstance(item, dict):
+                            v_id = str(item.get("id") or idx)
+                            v_title = str(item.get("title") or item.get("name") or f"Запис {idx}")
+                            v_poster = str(item.get("poster") or item.get("icon") or item.get("image") or "")
+                            vod_items.append({
+                                "num": idx,
+                                "name": v_title,
+                                "stream_type": "movie",
+                                "stream_id": v_id,
+                                "stream_icon": v_poster,
+                                "rating": "5.0",
+                                "rating_52": 5.0,
+                                "added": str(int(time.time())),
+                                "category_id": "1",
+                                "container_extension": "m3u8",
+                                "custom_sid": "",
+                                "direct_source": ""
+                            })
+                    cached_vod_movies = vod_items
+                    print(f"[Live TV DVR] ✅ Успешно намерени {len(vod_items)} VOD филма/записа от Elemental.TV!")
+                    return
+        except Exception:
+            pass
+
+    cached_vod_movies = []
+
+
 def fetch_bulsatcom_channels():
     global active_access_token, cached_channels, cached_epg_xml, cached_playlist_m3u
     token = active_access_token
@@ -467,6 +519,7 @@ def fetch_elemental_channels():
             idx += 1
 
     cached_channels = ch_list
+    fetch_elemental_vod_movies()
     generate_xmltv_epg(ch_list, epg_list)
     print(f"[Live TV DVR] ✅ Успешно заредeни {len(ch_list)} канала от Elemental.TV!")
 
@@ -963,27 +1016,14 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             action = params.get("action", [None])[0]
 
             if action == "get_vod_categories":
-                resp_json = [
-                    {"category_id": "1", "category_name": "На запис - Филми", "parent_id": 0},
-                    {"category_id": "2", "category_name": "На запис - Предавания", "parent_id": 0}
-                ]
+                if cached_vod_movies:
+                    resp_json = [
+                        {"category_id": "1", "category_name": "На запис - Филми", "parent_id": 0}
+                    ]
+                else:
+                    resp_json = []
             elif action == "get_vod_streams":
-                resp_json = []
-                for idx, ch in enumerate(cached_channels, 1):
-                    resp_json.append({
-                        "num": idx,
-                        "name": f"Запис: {ch['name']}",
-                        "stream_type": "movie",
-                        "stream_id": ch['id'],
-                        "stream_icon": ch.get("logo", ""),
-                        "rating": "5.0",
-                        "rating_52": 5.0,
-                        "added": str(int(time.time())),
-                        "category_id": "1",
-                        "container_extension": "m3u8",
-                        "custom_sid": "",
-                        "direct_source": ""
-                    })
+                resp_json = cached_vod_movies
             else:
                 resp_json = {
                     "user_info": {
@@ -1086,7 +1126,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v4.0.0")
+    print("🚀 LIVE TV DVR PLEX & HOME ASSISTANT SERVER v4.1.0")
     print(f"   Режим на доставчик: {PROVIDER_MODE}")
     print(f"   Локален IP адрес:   {ip_label}")
     print(f"   M3U Плейлист:       http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
