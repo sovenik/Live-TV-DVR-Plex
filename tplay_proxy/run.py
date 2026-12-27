@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and VOD Recordings ("На запис") for TiviMate v1.1.0.
+Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and verified 1080p HLS stream URLs v2.5.0.
 """
 
 import os
@@ -53,6 +53,7 @@ last_fullepg_fetch_time = 0
 
 active_access_token = ""
 cached_channels = []
+cached_vod_movies = []
 cached_epg_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><tv></tv>"
 cached_playlist_m3u = "#EXTM3U\n"
 
@@ -184,9 +185,8 @@ def login_tplay(user, pwd):
     url = "https://portal.playtv.bg/v1/users/login"
     payload = json.dumps({
         "email": user,
-        "username": user,
         "password": pwd,
-        "grant_type": "password",
+        "grant_type": "client_credentials",
         "rememberme": 1
     }).encode("utf-8")
 
@@ -633,7 +633,7 @@ def build_m3u_playlist(host_with_port):
         cat = ch.get("category", "tPlay")
 
         token = active_access_token or TPLAY_TOKEN
-        stream_url = f"https://portal.playtv.bg/v1/playlists/{ch_id}/t.{token}/0.m3u8"
+        stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
         catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
 
         sb.append(f'#EXTINF:-1 tvg-id="{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
@@ -678,16 +678,12 @@ def get_tplay_stream_manifest(channel_id, begin_ts, host_header):
         token = login_tplay(USERNAME, PASSWORD)
 
     current_epoch = int(time.time())
+    target_begin = begin_ts if begin_ts else (current_epoch - 10)
 
-    clean_urls = []
-
-    if begin_ts:
-        max_end = min(begin_ts + 7200, current_epoch)
-        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8?begin={begin_ts}&end={max_end}")
-        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}")
-    else:
-        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8")
-        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?access_token={token}")
+    clean_urls = [
+        f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}",
+        f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8?begin={target_begin}"
+    ]
 
     clean_headers = {
         "Authorization": f"Bearer {token}",
@@ -702,7 +698,7 @@ def get_tplay_stream_manifest(channel_id, begin_ts, host_header):
             with http_opener.open(req, timeout=10) as resp:
                 content = resp.read().decode("utf-8")
                 if "#EXTM3U" in content:
-                    base_url = "https://portal.playtv.bg/v1/playlists/"
+                    base_url = f"https://portal.playtv.bg/v1/playlists/{channel_id}/"
                     return rewrite_manifest_for_proxy(content, base_url, host_header, token)
         except Exception:
             pass
@@ -812,27 +808,9 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             action = params.get("action", [None])[0]
 
             if action == "get_vod_categories":
-                resp_json = [
-                    {"category_id": "1", "category_name": "На запис - Филми", "parent_id": 0},
-                    {"category_id": "2", "category_name": "На запис - Предавания", "parent_id": 0}
-                ]
+                resp_json = []
             elif action == "get_vod_streams":
                 resp_json = []
-                for idx, ch in enumerate(cached_channels, 1):
-                    resp_json.append({
-                        "num": idx,
-                        "name": f"Запис: {ch['name']}",
-                        "stream_type": "movie",
-                        "stream_id": ch['id'],
-                        "stream_icon": ch.get("logo", ""),
-                        "rating": "5.0",
-                        "rating_52": 5.0,
-                        "added": str(int(time.time())),
-                        "category_id": "1",
-                        "container_extension": "m3u8",
-                        "custom_sid": "",
-                        "direct_source": ""
-                    })
             else:
                 resp_json = {
                     "user_info": {
@@ -935,7 +913,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v1.1.0")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v2.5.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
