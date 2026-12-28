@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup, Xtream Codes API, and local proxy stream URL v3.0.0.
+Supports M3U, XMLTV EPG, 7-day Catchup Archive, Xtream Codes API, and verified 1080p HLS stream URLs v3.5.0.
 """
 
 import os
@@ -633,7 +633,7 @@ def build_m3u_playlist(host_with_port):
         cat = ch.get("category", "tPlay")
 
         stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
-        catchup_source = f"{stream_url}?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
+        catchup_source = f"http://{clean_host}/elemental/{ch_id}.m3u8?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
 
         sb.append(f'#EXTINF:-1 tvg-id="{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
         sb.append(f'{stream_url}\n')
@@ -677,12 +677,16 @@ def get_tplay_stream_manifest(channel_id, begin_ts, host_header):
         token = login_tplay(USERNAME, PASSWORD)
 
     current_epoch = int(time.time())
-    target_begin = begin_ts if begin_ts else (current_epoch - 10)
 
-    clean_urls = [
-        f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}",
-        f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8?begin={target_begin}"
-    ]
+    clean_urls = []
+    if begin_ts:
+        max_end = min(begin_ts + 7200, current_epoch)
+        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?begin={begin_ts}&end={max_end}&access_token={token}")
+        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8?begin={begin_ts}&end={max_end}")
+    else:
+        target_begin = current_epoch - 10
+        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/playlist.m3u8?begin={target_begin}&access_token={token}")
+        clean_urls.append(f"https://portal.playtv.bg/v1/playlists/{channel_id}/t.{token}/0.m3u8?begin={target_begin}")
 
     clean_headers = {
         "Authorization": f"Bearer {token}",
@@ -699,8 +703,8 @@ def get_tplay_stream_manifest(channel_id, begin_ts, host_header):
                 if "#EXTM3U" in content:
                     base_url = f"https://portal.playtv.bg/v1/playlists/{channel_id}/"
                     return rewrite_manifest_for_proxy(content, base_url, host_header, token)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[tPlay Proxy] Stream manifest fetch attempt info: {e}")
 
     return None
 
@@ -841,10 +845,29 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             self.safe_write(bytes_data)
             return
 
-        # 4. Stream Manifest
-        if parsed.path.startswith("/elemental/") and parsed.path.endswith(".m3u8"):
-            ch_id = parsed.path.replace("/elemental/", "").replace(".m3u8", "")
-            begin = params.get("begin", [None])[0] or params.get("utc", [None])[0]
+        # 4. Stream Manifest & Catchup Stream Manifest
+        if (parsed.path.startswith("/elemental/") or parsed.path.startswith("/timeshift/")) and parsed.path.endswith(".m3u8"):
+            ch_id = parsed.path.rsplit("/", 1)[-1].replace(".m3u8", "")
+
+            begin = (
+                params.get("begin", [None])[0] or
+                params.get("utc", [None])[0] or
+                params.get("start", [None])[0]
+            )
+
+            if not begin and parsed.path.startswith("/timeshift/"):
+                parts = parsed.path.split("/")
+                if len(parts) >= 6:
+                    time_str = parts[-2]
+                    try:
+                        if time_str.isdigit():
+                            begin = time_str
+                        else:
+                            dt = datetime.datetime.strptime(time_str, "%Y-%m-%d:%H-%M")
+                            begin = str(int(dt.replace(tzinfo=datetime.timezone.utc).timestamp()))
+                    except Exception:
+                        pass
+
             begin_ts = int(begin) if begin and begin.isdigit() else None
 
             manifest = get_tplay_stream_manifest(ch_id, begin_ts, host_header)
@@ -912,7 +935,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v3.0.0")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v3.5.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
