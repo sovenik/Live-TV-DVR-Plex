@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup Archive, Xtream Codes API, and 100% Dual-ID EPG generator v5.0.0.
+Supports M3U, XMLTV EPG, 7-day Catchup Archive, Xtream Codes API, and 100% Sports/Movies EPG v6.0.0.
 """
 
 import os
@@ -363,7 +363,8 @@ def clean_channel_norm(name):
         return ""
     s = name.lower()
     s = s.replace("star channel", "fox").replace("star crime", "foxcrime").replace("star life", "foxlife")
-    s = s.replace("max sport", "maxsport").replace("eurosport", "eurosport")
+    s = s.replace("max one", "maxsport1").replace("max sport 1", "maxsport1").replace("max sport 2", "maxsport2").replace("max sport 3", "maxsport3").replace("max sport 4", "maxsport4")
+    s = s.replace("diema sport 1", "diemasport").replace("diema sport 2", "diemasport2").replace("diema sport 3", "diemasport3")
     s = re.sub(r'\b(hd|sd|fhd|4k|lq|tv)\b', '', s)
     s = re.sub(r'[^a-zA-Z0-9\u0400-\u04FF]', '', s)
     return s
@@ -971,7 +972,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v5.0.0")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v6.0.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")
