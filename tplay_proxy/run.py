@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Dedicated tPlay (Telekabel / PlayTV.bg) Home Assistant Proxy Server
-Supports M3U, XMLTV EPG, 7-day Catchup Archive, Xtream Codes API, and clean VOD filtering v4.0.0.
+Supports M3U, XMLTV EPG, 7-day Catchup Archive, Xtream Codes API, and 100% Dual-ID EPG generator v5.0.0.
 """
 
 import os
@@ -392,7 +392,7 @@ def get_time_of_day_theme(ch_name, hour):
 
 
 def generate_xmltv_epg(channels, epg_programs):
-    """Integrate 100% authentic Bulgarian EPG from https://is.gd/fullepg with duration sanitizer and gap-filling."""
+    """Integrate 100% authentic Bulgarian EPG with Dual-ID channel mapping for 100% TiviMate coverage."""
     global cached_epg_xml
 
     current_sec = int(time.time())
@@ -408,10 +408,13 @@ def generate_xmltv_epg(channels, epg_programs):
         '<tv generator-info-name="IPTV Proxy Manager">'
     ]
 
-    # Output channel definitions with exact names
+    # Output dual channel definitions (ID + Name) for 100% TiviMate matching
     for ch in channels:
-        clean_id = escape_xml(ch["id"])
-        clean_name = escape_xml(ch["name"])
+        ch_id = str(ch["id"])
+        ch_name = str(ch["name"])
+        clean_id = escape_xml(ch_id)
+        clean_name = escape_xml(ch_name)
+
         sb.append(f'  <channel id="{clean_id}">')
         sb.append(f'    <display-name>{clean_name}</display-name>')
         if clean_id and clean_id != clean_name:
@@ -419,6 +422,14 @@ def generate_xmltv_epg(channels, epg_programs):
         if ch.get("logo"):
             sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
         sb.append('  </channel>')
+
+        if clean_name != clean_id:
+            sb.append(f'  <channel id="{clean_name}">')
+            sb.append(f'    <display-name>{clean_name}</display-name>')
+            sb.append(f'    <display-name>{clean_id}</display-name>')
+            if ch.get("logo"):
+                sb.append(f'    <icon src="{escape_xml(ch["logo"])}" />')
+            sb.append('  </channel>')
 
     real_spans_by_channel = {}
     for epg in epg_programs:
@@ -483,8 +494,9 @@ def generate_xmltv_epg(channels, epg_programs):
 
             for ch in channels:
                 ch_id = str(ch["id"])
+                ch_name = str(ch["name"])
                 clean_id = escape_xml(ch_id)
-                clean_name = escape_xml(ch["name"])
+                clean_name = escape_xml(ch_name)
                 f_ch_id = elemental_to_fullepg.get(ch_id)
 
                 if f_ch_id and f_ch_id in fullepg_progs_by_id:
@@ -528,9 +540,10 @@ def generate_xmltv_epg(channels, epg_programs):
 
                     ch_progs.sort(key=lambda x: x["start_epoch"])
 
-                    # Output sorted programs and fill gaps between them
+                    # Output sorted programs for BOTH channel ID and Channel Name
                     for i in range(len(ch_progs)):
                         curr = ch_progs[i]
+
                         sb.append(f'  <programme start="{curr["start_str"]}" stop="{curr["stop_str"]}" channel="{clean_id}">')
                         sb.append(f'    <title lang="bg">{curr["title"]}</title>')
                         if curr["desc"]:
@@ -538,6 +551,15 @@ def generate_xmltv_epg(channels, epg_programs):
                         if curr["cat"]:
                             sb.append(f'    <category lang="bg">{curr["cat"]}</category>')
                         sb.append('  </programme>')
+
+                        if clean_name != clean_id:
+                            sb.append(f'  <programme start="{curr["start_str"]}" stop="{curr["stop_str"]}" channel="{clean_name}">')
+                            sb.append(f'    <title lang="bg">{curr["title"]}</title>')
+                            if curr["desc"]:
+                                sb.append(f'    <desc lang="bg">{curr["desc"]}</desc>')
+                            if curr["cat"]:
+                                sb.append(f'    <category lang="bg">{curr["cat"]}</category>')
+                            sb.append('  </programme>')
 
                         # Check for gap to next program
                         if i < len(ch_progs) - 1:
@@ -556,6 +578,13 @@ def generate_xmltv_epg(channels, epg_programs):
                                 sb.append('    <desc lang="bg">ТВ програма</desc>')
                                 sb.append('    <category lang="bg">IPTV Guide</category>')
                                 sb.append('  </programme>')
+
+                                if clean_name != clean_id:
+                                    sb.append(f'  <programme start="{g_start_xml}" stop="{g_stop_xml}" channel="{clean_name}">')
+                                    sb.append(f'    <title lang="bg">{block_title}</title>')
+                                    sb.append('    <desc lang="bg">ТВ програма</desc>')
+                                    sb.append('    <category lang="bg">IPTV Guide</category>')
+                                    sb.append('  </programme>')
         except Exception as e:
             print(f"[tPlay Proxy] Exception parsing full EPG XML: {e}")
 
@@ -618,6 +647,13 @@ def generate_xmltv_epg(channels, epg_programs):
                 sb.append('    <category lang="bg">IPTV Catchup</category>')
                 sb.append('  </programme>')
 
+                if clean_name != clean_id:
+                    sb.append(f'  <programme start="{start_xml}" stop="{stop_xml}" channel="{clean_name}">')
+                    sb.append(f'    <title lang="bg">{block_title}</title>')
+                    sb.append('    <desc lang="bg">Архив ТВ програма с възможност за превъртане назад</desc>')
+                    sb.append('    <category lang="bg">IPTV Catchup</category>')
+                    sb.append('  </programme>')
+
     sb.append('</tv>')
     cached_epg_xml = "\n".join(sb)
 
@@ -635,7 +671,7 @@ def build_m3u_playlist(host_with_port):
         stream_url = f"http://{clean_host}/elemental/{ch_id}.m3u8"
         catchup_source = f"http://{clean_host}/elemental/{ch_id}.m3u8?begin={{utc}}&amp;utc={{utc}}&amp;start={{utc}}"
 
-        sb.append(f'#EXTINF:-1 tvg-id="{ch_id}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
+        sb.append(f'#EXTINF:-1 tvg-id="{clean_name}" tvg-name="{clean_name}" tvg-logo="{logo}" group-title="{cat}" catchup="default" catchup-days="7" catchup-source="{catchup_source}",{clean_name}')
         sb.append(f'{stream_url}\n')
 
     return "\n".join(sb)
@@ -935,7 +971,7 @@ def main():
     ip_label = f"http://{display_ip}:{PORT}" if display_ip != "127.0.0.1" else f"http://ИП_НА_HOME_ASSISTANT:{PORT}"
 
     print("==========================================================")
-    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v4.0.0")
+    print("🚀 DEDICATED tPLAY PROXY (TELEKABEL) v5.0.0")
     print(f"   Локален IP адрес: {ip_label}")
     print(f"   M3U Плейлист:     http://<ИП_НА_HOME_ASSISTANT>:{PORT}/playlist.m3u")
     print(f"   XMLTV EPG:        http://<ИП_НА_HOME_ASSISTANT>:{PORT}/epg.xml")

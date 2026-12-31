@@ -1,6 +1,6 @@
 name: "tPlay Proxy (Telekabel)"
-description: "Local M3U8 & XMLTV EPG Proxy Server for tPlay (Telekabel / PlayTV.bg) with 7-day Catchup Archive for Home Assistant, Plex DVR & TiviMate"
-version: "4.0.0"
+description: "Local M3U8 & XMLTV EPG Proxy Server for tPlay (Telekabel / PlayTV.bg) with 100% Dual-ID EPG & 7-day Catchup Archive for Home Assistant, Plex DVR & TiviMate"
+version: "5.0.0"
 slug: "tplay_proxy"
 init: false
 hostnetwork: true
